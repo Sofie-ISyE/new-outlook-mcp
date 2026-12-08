@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from new_outlook_mcp import outlook_ui, tools
@@ -63,7 +65,8 @@ def test_script_only_sends_the_documented_events():
     assert "if (!inFront())" in s
 
 
-def test_fetch_tool_syncs_and_reports(loaded):
+def test_fetch_tool_syncs_and_reports(loaded, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")  # the Outlook for Mac flow, whatever runs the tests
     calls = []
 
     def syncer(archive, names):
@@ -75,6 +78,18 @@ def test_fetch_tool_syncs_and_reports(loaded):
     assert calls == [["hxstore"]]
     assert (out["result_rows"], out["opened"], out["query"]) == (40, 5, "budget")
     assert out["sync"][0]["status"] == "ok" and "warning" not in out and "freshness" in out
+
+
+def test_fetch_tool_is_unavailable_on_windows(loaded, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    def never(*a, **k):
+        raise AssertionError("nothing may run or sync on Windows")
+
+    with pytest.raises(tools.ToolInputError, match="not available on Windows"):
+        tools.fetch_from_outlook(loaded, "budget", syncer=never, sleep=never)
+    out = tools.search_emails(loaded, "zzznothing", fetch_if_few_results=True)
+    assert "not available on Windows" in out["fetch_error"]
 
 
 def test_fetch_tool_turns_failures_into_input_errors(loaded):

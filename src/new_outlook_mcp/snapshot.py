@@ -102,7 +102,8 @@ def write_files_listing(root: Path, out: Path) -> int:
             if p.is_file():
                 st = p.stat()
                 mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
-                fh.write(f"{p.relative_to(root)}\t{st.st_size}\t{mtime}\n")
+                # "/" on every platform: listings are compared across snapshots and with Outlook's own refs.
+                fh.write(f"{p.relative_to(root).as_posix()}\t{st.st_size}\t{mtime}\n")
                 n += 1
     return n
 

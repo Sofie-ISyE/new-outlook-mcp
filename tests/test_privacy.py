@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from datetime import datetime, timedelta, timezone
 
 import anyio
@@ -459,7 +460,8 @@ def test_saving_rules_keeps_feeds_addresses_and_mode(monkeypatch):
     assert cli.main(["privacy", "add", "--folder", "Grades", "--sender", "hr@corp.example",
                      "--subject-keyword", 'say "hi" \\ Známky', "--domain", "@corp.example"]) == 0
     p = config.config_path()
-    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+    posix = sys.platform != "win32"  # Windows has no POSIX modes; the file is private through its folder's ACL
+    assert not posix or stat.S_IMODE(os.stat(p).st_mode) == 0o600
     assert [f.url for f in feeds.load_feeds()] == [URL]
     assert feeds.my_addresses() == {"me@uni.example"}
     rules = privacy.load_rules()
@@ -469,10 +471,11 @@ def test_saving_rules_keeps_feeds_addresses_and_mode(monkeypatch):
     # Feed edits afterwards keep the rules.
     assert cli.main(["calendar", "remove-feed", "work"]) == 0
     assert feeds.load_feeds() == [] and privacy.load_rules().as_dict() == rules.as_dict()
-    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
-    os.chmod(p, 0o644)
-    privacy.save_rules(privacy.load_rules())
-    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+    if posix:
+        assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+        os.chmod(p, 0o644)
+        privacy.save_rules(privacy.load_rules())
+        assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
     # Removing the last rule drops the table.
     privacy.save_rules(privacy.Rules())
     assert "exclude" not in config.load_config() and feeds.my_addresses() == {"me@uni.example"}

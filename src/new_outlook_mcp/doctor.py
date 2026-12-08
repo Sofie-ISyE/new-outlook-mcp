@@ -112,22 +112,89 @@ def check_outlook_app() -> Check:
 
 def check_freshness(db: Path) -> Check:
     from .db import Archive
-    from .tools import sync_health
+    from .tools import live_source, sync_health
 
+    source = live_source()
     if not db.exists():
         return Check("archive", "error", f"no archive at {db}", "Run `new-outlook sync`.")
     with Archive(db, readonly=True) as archive:
         h = sync_health(archive)
-        last = next((r for r in archive.last_runs() if r["source"] == "hxstore"), None)
+        last = next((r for r in archive.last_runs() if r["source"] == source), None)
     lag = h["lag_vs_now_s"]
     newest = h["newest_hxstore_message"] or "none"
     if last and last.get("status") == "error":
-        return Check("archive", "error", f"last hxstore sync failed: {last.get('message')}; newest message {newest}",
+        return Check("archive", "error", f"last {source} sync failed: {last.get('message')}; newest message {newest}",
                      "Fix the checks above, then run `new-outlook sync`.")
     if lag is not None and lag > STALE_AFTER_S:
+        agents = ("install the agents so it stays current" if sys.platform == "darwin"
+                  else "run it again whenever you want newer mail (scheduled sync on Windows is not implemented yet)")
         return Check("archive", "warning", f"newest New Outlook message is {lag // 86400} days old ({newest})",
-                     "Run `new-outlook sync`, and install the agents so it stays current.")
+                     f"Run `new-outlook sync`, and {agents}.")
     return Check("archive", "ok", f"newest New Outlook message {newest}")
+
+
+# ------------------------------------------------------------------ Windows
+
+
+def windows_outlook_version() -> str | None:
+    """Version of the New Outlook for Windows package (Microsoft.OutlookForWindows), if installed."""
+    import re
+    import subprocess
+
+    try:
+        p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                            "(Get-AppxPackage Microsoft.OutlookForWindows).Version"],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    v = (getattr(p, "stdout", None) or "").strip()
+    return v if re.fullmatch(r"[\d.]+", v) else None
+
+
+def check_owa_source(olk: Path | None = None) -> Check:
+    """New Outlook for Windows: is its offline store there, and may this process read it?"""
+    from .importers.owa import OwaImporter
+
+    olk = olk or paths.owa_dir()
+    imp = OwaImporter(olk)
+    found = imp.databases()
+    if not olk.is_dir():
+        return Check("owa_source", "error", f"New Outlook's data folder does not exist: {olk}",
+                     "Install New Outlook for Windows and sign in, or set OUTLOOK_OWA_DIR.")
+    if not found:
+        return Check("owa_source", "error", "New Outlook holds no offline mail on this PC",
+                     "In New Outlook: Settings > General > Offline, turn on offline mail. If it cannot be "
+                     "switched on, your IT department may have disabled it.")
+    import importlib.util
+
+    if importlib.util.find_spec("ccl_chromium_reader") is None:
+        return Check("owa_source", "error", "ccl_chromium_reader is not installed in this Python",
+                     "Reinstall new-outlook-mcp on Windows; the dependency is installed on Windows only.")
+    try:
+        current = found[0] / "CURRENT"
+        with open(current, "rb") as fh:
+            fh.read(16)
+    except PermissionError:
+        return Check("owa_source", "error", f"this process ({sys.executable}) may not read New Outlook's data",
+                     "Run sync as the Windows user who uses Outlook.")
+    except OSError:
+        pass  # no CURRENT file: the sync will say what it can read
+    return Check("owa_source", "ok", f"{len(found)} offline database folder(s) of New Outlook found and readable")
+
+
+def check_windows_outlook() -> Check:
+    version = windows_outlook_version()
+    if not version:
+        return Check("outlook_app", "warning", "New Outlook for Windows (Microsoft.OutlookForWindows) not found",
+                     "Drafts open in the default mail app.")
+    return Check("outlook_app", "ok", f"New Outlook {version}; drafts open in the default mail app")
+
+
+def run_windows_checks(db: Path | None = None) -> list[Check]:
+    checks = [check_owa_source(), check_windows_outlook(), check_freshness(db or paths.db_path())]
+    checks.append(Check("agents", "skipped", "scheduled sync is not implemented on Windows yet",
+                        "Run `new-outlook sync --source owa` by hand when you want newer mail."))
+    return checks
 
 
 def check_agents() -> list[Check]:
@@ -154,6 +221,8 @@ def check_agents() -> list[Check]:
 
 
 def run_checks(db: Path | None = None, *, layout: bool = True) -> list[Check]:
+    if sys.platform == "win32":
+        return run_windows_checks(db)
     hxd = paths.hxstore_path()
     checks = [check_access(hxd)]
     if layout and checks[0].status == "ok":

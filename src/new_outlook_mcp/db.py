@@ -295,7 +295,9 @@ PLACEHOLDER_FOLDER = re.compile(r"(^|/)folder-\d+(/|$)")
 #: New Outlook's cache is the live mailbox, so its read state and folder replace what an earlier
 #: sync or the frozen legacy archive recorded. A source that is not listed only fills gaps.
 LIVE_COLUMNS: dict[str, tuple[str, ...]] = {
-    "hxstore": ("is_read", "folder_id", "flag_status", "flag_due", "flag_completed", "categories_json")}
+    "hxstore": ("is_read", "folder_id", "flag_status", "flag_due", "flag_completed", "categories_json"),
+    # New Outlook for Windows' offline store mirrors the live mailbox the same way (no flag dates there).
+    "owa": ("is_read", "folder_id", "flag_status", "categories_json")}
 #: Live columns that a live source may also empty again (a cleared due date). The others are only
 #: written when the source has a value: an unresolved folder must not erase the known one.
 LIVE_CLEARABLE = ("flag_due", "flag_completed")

@@ -159,6 +159,7 @@ def test_create_draft_uses_opener_and_never_sends():
 
 
 def test_open_in_outlook_targets_outlook_and_falls_back(monkeypatch):
+    monkeypatch.setattr(tools.sys, "platform", "darwin")  # the macOS `open` route, whatever runs the tests
     calls = []
 
     def run(cmd, **kw):
@@ -174,6 +175,23 @@ def test_open_in_outlook_targets_outlook_and_falls_back(monkeypatch):
     fail = True
     assert tools._open_in_outlook("mailto:a@example.org") == "the default mail app"
     assert calls[-1] == ["open", "mailto:a@example.org"]
+
+
+def test_windows_opens_drafts_with_the_default_handler(monkeypatch, tmp_path):
+    monkeypatch.setattr(tools.sys, "platform", "win32")
+    started, ran = [], []
+    monkeypatch.setattr(tools.os, "startfile", started.append, raising=False)
+    monkeypatch.setattr(tools.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    assert tools._open_in_outlook("mailto:a@example.org") == "the default mail app"
+    assert started == ["mailto:a@example.org"]
+
+    # With a file to attach: no AppleScript on Windows, so a mailto: draft opens and the file is shown in Explorer.
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(b"%PDF-1.4 x")
+    out = tools.create_draft(["b@example.org"], subject="Hi", body="x", attachments=[str(pdf)])
+    assert out["route"] == "mailto" and out["attachments_in_draft"] is False
+    assert "not available on Windows" in out["fallback_reason"] and "File Explorer" in out["note"]
+    assert started[-1].startswith("mailto:b@example.org") and ran == [["explorer", f"/select,{pdf}"]]
 
 
 def _stub_draft(tmp_path, **kwargs):

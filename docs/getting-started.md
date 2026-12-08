@@ -127,6 +127,9 @@ Every location can be changed with an environment variable:
 | `NEW_OUTLOOK_LOG_DIR` | `~/Library/Logs/new-outlook-mcp` |
 | `NEW_OUTLOOK_EXPERIMENTS` | `~/new-outlook-experiments` |
 | `NEW_OUTLOOK_TZ` | This Mac's timezone, for calendar times |
+| `OUTLOOK_OWA_DIR` | Windows: `%LOCALAPPDATA%\Microsoft\Olk` (New Outlook for Windows' data) |
+
+On Windows, `NEW_OUTLOOK_HOME` defaults to `%LOCALAPPDATA%\new-outlook-mcp` and the logs to its `logs` folder. See [windows.md](windows.md).
 
 `NEW_OUTLOOK_HOME` holds the archive, `config.toml` (feeds, your addresses and privacy rules, mode 600), snapshots and cached attachment text. Back up this folder to keep everything.
 

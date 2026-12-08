@@ -18,7 +18,7 @@ from .db import Archive, _now
 log = logging.getLogger(__name__)
 
 #: Which source wins when two describe the same event. Live sources beat the frozen archive.
-SOURCE_PRIORITY = {"legacy": 10, "ics": 20, "hxstore": 30}
+SOURCE_PRIORITY = {"legacy": 10, "ics": 20, "hxstore": 30, "owa": 30}
 #: Recurring series are expanded up to this far into the future.
 HORIZON_DAYS = 3 * 365
 MAX_INSTANCES_PER_SERIES = 3000

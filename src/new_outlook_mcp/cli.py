@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import doctor, launchd, paths
 from .db import Archive
-from .importers import IMPORTERS, make_importer
+from .importers import IMPORTERS, make_importer, platform_sources
 from .notify import notify
 from .snapshot import SnapshotError, copy_tree, new_snapshot_dir
 from .sync import sync
@@ -24,7 +24,8 @@ LAUNCHD_DEFAULT_SOURCES = "hxstore,ics"
 
 def _source_list(value: str) -> list[str]:
     if value == "all":
-        return list(IMPORTERS)
+        # Only the sources that can exist here: on Windows the Mac caches are not "missing", they never exist.
+        return platform_sources()
     return [v.strip() for v in value.split(",") if v.strip()]
 
 
@@ -303,6 +304,10 @@ def _hours(seconds: float | None) -> str:
 
 
 def cmd_launchd(args) -> int:
+    if sys.platform != "darwin" and args.action != "print":
+        print("launchd agents exist on macOS only. On Windows, run `new-outlook sync --source owa` by hand "
+              "(scheduled sync on Windows is not implemented yet).", file=sys.stderr)
+        return 2
     if args.watch:
         opts: dict = {"watch": True}
         log_name = "watch.log"

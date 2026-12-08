@@ -19,7 +19,7 @@ import os
 import shutil
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import paths
 from .importers import hxformat as hx
@@ -315,7 +315,7 @@ def build_report(d: Path, meta: dict) -> str:
     fa = read_files_listing(d / "after" / "files-listing.tsv")
 
     def name(rel: str, size: int) -> str:
-        p = Path(rel)
+        p = PurePosixPath(rel)  # listing paths always use "/", whatever the platform
         shown = rel if _is_probe(rel, markers) else f"{p.parent}/<file{p.suffix}>"
         return f"{shown} ({size} bytes)"
 

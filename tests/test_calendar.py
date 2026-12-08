@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import os
 import stat
+import sys
 import urllib.error
 from datetime import datetime, timezone
 
@@ -232,12 +233,14 @@ def test_feed_config_is_private(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO(SECRET_URL + "\n"))
     assert cli.main(["calendar", "add-feed", "work"]) == 0
     p = feeds.config_path()
-    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
+    posix = sys.platform != "win32"  # Windows has no POSIX modes; the file is private through its folder's ACL
+    assert not posix or stat.S_IMODE(os.stat(p).st_mode) == 0o600
     assert [f.url for f in feeds.load_feeds()] == [SECRET_URL]
     assert cli.main(["calendar", "list-feeds"]) == 0
     out = capsys.readouterr().out
     assert "SECRET" not in out and "work" in out
-    os.chmod(p, 0o644)
-    feeds.load_feeds()
-    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600  # tightened on read
+    if posix:
+        os.chmod(p, 0o644)
+        feeds.load_feeds()
+        assert stat.S_IMODE(os.stat(p).st_mode) == 0o600  # tightened on read
     assert cli.main(["calendar", "remove-feed", "work"]) == 0 and feeds.load_feeds() == []

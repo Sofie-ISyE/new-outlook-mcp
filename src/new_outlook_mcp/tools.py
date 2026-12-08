@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
@@ -79,9 +80,18 @@ PREVIEW_NOTE = ("Only a short preview of this message is on this Mac. For the fu
                 "in Outlook so it downloads, then run sync_now.")
 
 
+#: Sources that mirror the live mailbox (as opposed to the frozen legacy archive and ICS feeds).
+LIVE_SOURCES = ("hxstore", "owa")
+
+
+def live_source() -> str:
+    """The live mail source of this platform: New Outlook's cache on a Mac, its offline store on Windows."""
+    return "owa" if sys.platform == "win32" else "hxstore"
+
+
 def _preview_only(row: sqlite3.Row) -> bool:
     """New Outlook stores full bodies as HTML, so a message first seen in its cache without HTML is a preview."""
-    return row["first_source"] == "hxstore" and not row["body_html"]
+    return row["first_source"] in LIVE_SOURCES and not row["body_html"]
 
 
 def _summary(row: sqlite3.Row, snippet: str | None = None) -> dict:
@@ -277,7 +287,7 @@ def freshness(archive: Archive, *, now: float | None = None, stale_hours: float 
             sources[r["source"]]["last_error"] = _failure_reason(r["message"])
     out: dict = {"newest_message": _newest_message(archive, now), "stale_after_hours": hours, "sources": sources}
 
-    watched = ["hxstore"] if "hxstore" in sources else list(sources)
+    watched = [s for s in LIVE_SOURCES if s in sources] or list(sources)
     synced = [t for t in (_parse_ts(sources[s]["last_successful_sync"]) for s in watched) if t is not None]
     last = max(synced) if synced else None
     failed = [s for s in watched if "last_error" in sources[s]]
@@ -670,7 +680,8 @@ def sync_health(archive: Archive, *, now: float | None = None, state_path=None) 
     conn = archive.conn
     last = conn.execute(
         "SELECT MAX(COALESCE(finished_at, started_at)) FROM sync_runs WHERE status != 'running'").fetchone()[0]
-    newest = next((c["last"] for c in archive.coverage() if c["source"] == "hxstore"), None)
+    # The key keeps its name for existing clients; on Windows it is the newest New Outlook (owa) message.
+    newest = max((c["last"] for c in archive.coverage() if c["source"] in LIVE_SOURCES and c["last"]), default=None)
     new_ts, last_ts = _parse_ts(newest), _parse_ts(last)
     drift = conn.execute(
         """SELECT source, status, COALESCE(finished_at, started_at) AS at, message FROM sync_runs
@@ -979,6 +990,9 @@ def build_mailto(
 
 
 def _open_url(url: str) -> None:
+    if sys.platform == "win32":
+        os.startfile(url)  # the registered handler: the default mail app for mailto:, else the file's app
+        return
     subprocess.run(["open", url], check=True, timeout=30)
 
 
@@ -987,7 +1001,11 @@ OUTLOOK_BUNDLE_ID = "com.microsoft.Outlook"
 
 def _open_in_outlook(target: str) -> str:
     """Open a mailto: link or .ics file in Outlook even when another app is the default mail app.
-    Falls back to the default app if Outlook is not installed. Returns the app that opened it."""
+    Falls back to the default app if Outlook is not installed. Returns the app that opened it.
+    On Windows there is no way to pick the app: the default handler opens it."""
+    if sys.platform == "win32":
+        _open_url(target)
+        return "the default mail app"
     try:
         subprocess.run(["open", "-b", OUTLOOK_BUNDLE_ID, target], check=True, timeout=30, capture_output=True)
         return "Outlook"
@@ -1042,6 +1060,9 @@ class DraftScriptError(RuntimeError):
 
 def _run_draft_script(args: list[str]) -> int:
     """Create the draft through Outlook's AppleScript interface. Returns how many files it holds."""
+    if sys.platform != "darwin":
+        raise DraftScriptError("attaching files needs Outlook for Mac's scripting, which is not available on "
+                               f"{'Windows' if sys.platform == 'win32' else sys.platform}")
     try:
         # "-" reads the script from stdin and ends option parsing, so a body starting with "-" is safe.
         proc = subprocess.run(["osascript", "-", *args], input=DRAFT_SCRIPT, capture_output=True, text=True, timeout=60)
@@ -1058,8 +1079,16 @@ def _run_draft_script(args: list[str]) -> int:
         raise DraftScriptError(f"unexpected reply from Outlook: {proc.stdout.strip()[:80]!r}") from exc
 
 
+def _file_browser() -> str:
+    return "File Explorer" if sys.platform == "win32" else "Finder"
+
+
 def _reveal_in_finder(path: str) -> None:
-    subprocess.run(["open", "-R", path], check=False, timeout=30, capture_output=True)
+    cmd = ["explorer", f"/select,{path}"] if sys.platform == "win32" else ["open", "-R", path]
+    try:
+        subprocess.run(cmd, check=False, timeout=30, capture_output=True)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # showing the file is a courtesy; the result already says the files are not attached
 
 
 def _check_attachments(paths: list[str] | None) -> list[dict]:
@@ -1135,7 +1164,7 @@ def create_draft(
             return out
         return {**out, "attachments_in_draft": False,
                 "note": f"A draft window was opened in {app}, WITHOUT the attachments: they could not be added "
-                        "automatically. The files are shown in Finder; drag them into the draft. "
+                        f"automatically. The files are shown in {_file_browser()}; drag them into the draft. "
                         "Nothing was sent; review and send it manually."}
     out.update(app="Outlook", route="applescript")
     if not files:
@@ -1149,7 +1178,7 @@ def create_draft(
         for f in files:
             reveal(f["path"])
         out["note"] = (f"A draft window was opened in Outlook, but it holds {in_draft} of {len(files)} attachments. "
-                       "The files are shown in Finder; drag in any that are missing. "
+                       f"The files are shown in {_file_browser()}; drag in any that are missing. "
                        "Nothing was sent; review and send it manually.")
     return out
 
@@ -1269,6 +1298,9 @@ def fetch_from_outlook(archive: Archive, query: str, *, open_top: int = 25, scro
     """
     from . import outlook_ui
 
+    if runner is None and sys.platform != "darwin":
+        raise ToolInputError("fetch_from_outlook operates the Outlook for Mac window and is not available on "
+                             "Windows. Open or search the mail in New Outlook yourself, then run sync_now.")
     try:
         run = outlook_ui.run_search(query, open_top=open_top, scroll_rounds=30 if scroll else 0, runner=runner)
     except ValueError as exc:
@@ -1287,7 +1319,7 @@ def fetch_from_outlook(archive: Archive, query: str, *, open_top: int = 25, scro
     sleep(FETCH_SETTLE_SECONDS)
     if syncer is None:
         from .sync import sync as syncer
-    results = syncer(archive, ["hxstore"])
+    results = syncer(archive, [live_source()])
     after = known()
     out = {
         "query": " ".join(query.split()),

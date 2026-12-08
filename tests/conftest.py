@@ -17,6 +17,9 @@ from new_outlook_mcp.sync import sync  # noqa: E402
 def _isolate_home(tmp_path, monkeypatch):
     """Keep every default path inside the test's temp dir."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Path.home() reads USERPROFILE on Windows, not HOME: without this, tests write into the real profile.
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
     monkeypatch.setenv("NEW_OUTLOOK_HOME", str(tmp_path / "app"))
     monkeypatch.setenv("OUTLOOK_PROFILE_DIR", str(tmp_path / "profile-missing"))
     monkeypatch.setenv("NEW_OUTLOOK_LOG_DIR", str(tmp_path / "logs"))

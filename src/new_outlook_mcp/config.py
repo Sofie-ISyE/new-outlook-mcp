@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+import sys
 import tomllib
 from pathlib import Path
 
@@ -27,6 +28,10 @@ def config_path() -> Path:
 
 
 def _ensure_private(p: Path) -> None:
+    if sys.platform == "win32":
+        # Windows ignores POSIX modes (os.chmod only sets read-only). The file lives in the
+        # user's own %LOCALAPPDATA%, which other users cannot read by default.
+        return
     mode = stat.S_IMODE(p.stat().st_mode)
     if mode & 0o077:
         log.warning("config file %s had permissions %o; tightening to 600", p, mode)
@@ -106,7 +111,8 @@ def save_config(cfg: dict) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
+    # tomllib reads UTF-8; Windows would otherwise write in the ANSI code page.
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(dumps(cfg))
     os.chmod(tmp, 0o600)
     os.replace(tmp, p)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 APP_NAME = "new-outlook-mcp"
@@ -49,8 +50,22 @@ def hxstore_path() -> Path:
     return _env_path("OUTLOOK_HXSTORE_PATH", profile_dir() / "HxStore.hxd")
 
 
+def _local_appdata() -> Path:
+    value = os.environ.get("LOCALAPPDATA")
+    return Path(value) if value else Path.home() / "AppData" / "Local"
+
+
+def owa_dir() -> Path:
+    """New Outlook for Windows' data folder (holds EBWebView/<profile>/IndexedDB)."""
+    return _env_path("OUTLOOK_OWA_DIR", _local_appdata() / "Microsoft" / "Olk")
+
+
 def app_dir() -> Path:
-    return _env_path("NEW_OUTLOOK_HOME", Path.home() / "Library/Application Support" / APP_NAME)
+    if sys.platform == "win32":
+        default = _local_appdata() / APP_NAME
+    else:
+        default = Path.home() / "Library/Application Support" / APP_NAME
+    return _env_path("NEW_OUTLOOK_HOME", default)
 
 
 def db_path() -> Path:
@@ -62,4 +77,8 @@ def snapshots_dir() -> Path:
 
 
 def log_dir() -> Path:
-    return _env_path("NEW_OUTLOOK_LOG_DIR", Path.home() / "Library/Logs" / APP_NAME)
+    if sys.platform == "win32":
+        default = _local_appdata() / APP_NAME / "logs"
+    else:
+        default = Path.home() / "Library/Logs" / APP_NAME
+    return _env_path("NEW_OUTLOOK_LOG_DIR", default)

@@ -15,6 +15,7 @@ from pydantic import Field
 
 from . import __version__, caltools, doctor, paths, tools
 from .db import Archive
+from .importers import platform_sources
 from .sync import sync
 
 TzParam = Annotated[str | None, Field(description="IANA timezone for input and output times (default: this Mac's zone)")]
@@ -89,7 +90,7 @@ def build_server(db_path: Path | None = None) -> MCPServer:
     ) -> dict:
         """Search archived emails. Returns summaries with an `id` for get_email/get_thread. `freshness` says how
         current the archive is. If `warning` is present the archive may be missing newer mail: tell the user."""
-        synced = sync(archive(), ["hxstore"]) if sync_first else None
+        synced = sync(archive(), [tools.live_source()]) if sync_first else None
         out = call(tools.search_emails, query, from_=sender, to=recipient, folder=folder, account=account,
                    date_from=date_from, date_to=date_to, has_attachment=has_attachment,
                    attachment_name=attachment_name, unread=unread, flagged=flagged, importance=importance,
@@ -325,10 +326,11 @@ def build_server(db_path: Path | None = None) -> MCPServer:
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
                                              idempotent_hint=True, open_world_hint=False))
-    def sync_now(source: Literal["legacy", "hxstore", "ics", "all"] = "all") -> dict:
+    def sync_now(source: Literal["legacy", "hxstore", "owa", "ics", "all"] = "all") -> dict:
         """Import new mail and calendar data from local Outlook files into the archive. Reads copies of
-        Outlook's files only. The one network access is the user's own published ICS feeds, if configured."""
-        names = ["legacy", "hxstore", "ics"] if source == "all" else [source]
+        Outlook's files only. The one network access is the user's own published ICS feeds, if configured.
+        `all` means the sources of this platform: legacy, hxstore and ics on a Mac; owa and ics on Windows."""
+        names = platform_sources() if source == "all" else [source]
         results = sync(archive(), names)
         return {"results": [r.as_dict() for r in results]}
 

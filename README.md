@@ -53,6 +53,8 @@ claude mcp add new-outlook -- new-outlook-mcp
 
 The full walk-through, including the macOS permission prompt and Claude Desktop, is in [docs/getting-started.md](docs/getting-started.md). To check the import on your Mac first, see [docs/validation.md](docs/validation.md).
 
+**New Outlook for Windows** works too, through the `owa` source, which reads New Outlook's offline mailbox: `new-outlook sync --source owa`. Setup and differences are in [docs/windows.md](docs/windows.md).
+
 ## Tools at a glance
 
 | Area | Tools |
@@ -70,6 +72,7 @@ Parameters and examples: [docs/tools.md](docs/tools.md).
 Using it:
 
 - [Getting started](docs/getting-started.md): install, permissions, first sync, connecting Claude, the watcher, configuration.
+- [New Outlook for Windows](docs/windows.md): the `owa` source, install on Windows, what differs from the Mac.
 - [Tool reference](docs/tools.md): every tool and its parameters, keyword search syntax.
 - [Search by meaning](docs/semantic-search.md): set up, use, and how chunking, embedding and hybrid ranking work.
 - [Calendar](docs/calendar.md): sources, the published ICS feed, timezones, free time.

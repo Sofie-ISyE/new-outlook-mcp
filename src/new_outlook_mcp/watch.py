@@ -153,6 +153,19 @@ def fingerprint(path: Path) -> tuple | None:
     return (count, total, newest)
 
 
+def _replace(src: Path, dst: Path, attempts: int = 5) -> None:
+    """os.replace, retried briefly: on Windows a virus scanner or indexer that has just opened `dst`
+    makes the rename fail with PermissionError for a few milliseconds."""
+    for n in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if sys.platform != "win32" or n == attempts - 1:
+                raise
+            time.sleep(0.05 * (n + 1))
+
+
 def _iso(ts: float | None) -> str | None:
     return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds") if ts else None
 
@@ -282,7 +295,7 @@ class Watcher:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self.state, indent=2))
-            os.replace(tmp, self.state_path)
+            _replace(tmp, self.state_path)
         except OSError as exc:
             log.warning("could not write %s: %s", self.state_path, exc)
 
@@ -297,7 +310,41 @@ def read_state(path: Path | None = None) -> dict | None:
         return None
 
 
+def _pid_alive_windows(pid: int) -> bool:
+    """On Windows os.kill(pid, 0) is not a probe: it sends CTRL_C_EVENT to the console group of pid,
+    which can stop the caller itself. Ask the kernel for the process' exit code instead."""
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # The process exists but belongs to someone else: same answer as PermissionError on POSIX.
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            return _pid_alive_windows(pid)
+        except (OSError, ValueError, OverflowError):
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
