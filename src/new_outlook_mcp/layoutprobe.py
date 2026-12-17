@@ -40,8 +40,13 @@ class Finding:
     matched: int
     total: int
     runner_up: int
-    status: str  # found | ambiguous | no evidence | not checked
+    status: str  # found | derived | fingerprint | ambiguous | no evidence | not checked
     note: str = ""
+    bit: int | None = None  # for a flag bit: its mask in the new layout
+
+
+#: Statuses that place a field. "fingerprint": placed from bit frequencies saved before the update.
+PLACED = ("found", "derived", "fingerprint")
 
 
 @dataclass
@@ -54,7 +59,7 @@ class ClassResult:
 
     @property
     def complete(self) -> bool:
-        return all(f.status in ("found", "derived") for f in self.findings)
+        return all(f.status in PLACED for f in self.findings)
 
 
 @dataclass
@@ -103,7 +108,7 @@ class Truth:
             keys = {r[0]: r[1] for r in self.conn.execute(
                 "SELECT source_key, message_pk FROM message_sources WHERE source = 'hxstore'")}
             fs = self.new.get(hx.C_MESSAGE, self.ref[hx.C_MESSAGE])
-            old = hx.FIELDS[(hx.C_MESSAGE, self.ref[hx.C_MESSAGE])]["key"]
+            old, base = reference(hx.C_MESSAGE, "key", self.ref[hx.C_MESSAGE])
             msgs = self.newest(hx.C_MESSAGE, fs)
 
             def keyed(off: int) -> dict[int, int]:
@@ -116,11 +121,28 @@ class Truth:
                         out[mid] = keys[key]
                 return out
 
-            self._msg_pk = max((keyed(off) for off in _candidates(old, fs - self.ref[hx.C_MESSAGE])), key=len)
+            self._msg_pk = max((keyed(off) for off in _candidates(old, fs - base)), key=len)
         return self._msg_pk
 
     def row(self, sql: str, *params):
         return self.conn.execute(sql, params).fetchone()
+
+
+def reference(cls: int, name: str, fs: int) -> tuple[int | None, int]:
+    """Where `name` was in layout (cls, fs), and the size of the layout that says so. A layout learned
+    on this Mac may not read every field; then the newest older build that does is used."""
+    off = hx.FIELDS.get((cls, fs), {}).get(name)
+    if off is not None:
+        return off, fs
+    for b in reversed(list(hx.BUILDS.values())):
+        older = b.get(cls)
+        if older is not None and hx.FIELDS.get((cls, older), {}).get(name) is not None:
+            return hx.FIELDS[(cls, older)][name], older
+    return None, fs
+
+
+def reference_fields(cls: int, fs: int) -> dict:
+    return dict(hx.FIELDS[(cls, fs)])
 
 
 def _candidates(old: int, delta: int) -> range:
@@ -234,7 +256,8 @@ def _folder_fields(tr: Truth, fs: int):
     objs = list(tr.newest(hx.C_FOLDER, fs).values())
     known = set(hx.WELL_KNOWN_FOLDER) | {0x62, 0x66, 0x7A}
     return {
-        "name": ([(o, names) for o in objs], lambda o, off, t: o.text(off) in t),
+        # Sparse: only folders that hold archived mail have a name the archive knows.
+        "name": ([(o, names) for o in objs], lambda o, off, t: o.text(off) in t, {"sparse": True}),
         "type": ([(o, None) for o in objs], lambda o, off, t: o.u32(off) in known),
     }
 
@@ -376,10 +399,14 @@ def _flag_labels(tr: Truth, cls: int, fs: int) -> dict[str, dict[int, bool]]:
         pk = tr.message_pk()
         objs = tr.newest(cls, fs)
         has, read = {}, {}
+        # Outlook's flag means "has a real attachment": inline images do not set it. The archive's own
+        # has_attachment column also counts inline images, so the attachment rows are the label.
+        real = {r[0] for r in tr.conn.execute(
+            "SELECT DISTINCT message_pk FROM attachments WHERE source = 'hxstore' AND NOT is_inline")}
         for mid, p in pk.items():
             r = tr.row("SELECT has_attachment, first_source, is_read FROM messages WHERE id = ?", p)
             if mid in objs and r and r[1] == "hxstore":
-                has[mid] = bool(r[0])
+                has[mid] = p in real
                 if r[2] is not None:
                     read[mid] = bool(r[2])
         # Read state changes in Outlook between syncs, so `read_bit` rarely agrees on every message
@@ -388,18 +415,26 @@ def _flag_labels(tr: Truth, cls: int, fs: int) -> dict[str, dict[int, bool]]:
     return {}
 
 
-def _probe_bits(tr: Truth, cls: int, old_fs: int, new_fs: int) -> list[Finding]:
-    ref = hx.FIELDS[(cls, old_fs)]
+def _bit_fields(cls: int, old_fs: int) -> list[str]:
+    return [k for k in hx.FIELDS[(cls, old_fs)] if k.endswith("_bit")]
+
+
+def _probe_bits(tr: Truth, cls: int, old_fs: int, new_fs: int, fps=None) -> list[Finding]:
     objs = tr.newest(cls, new_fs)
     out = []
     labels_by_bit = _flag_labels(tr, cls, new_fs)
-    for name, labels in labels_by_bit.items():
-        if name not in ref:
-            continue
+    for name in _bit_fields(cls, old_fs):
+        labels = labels_by_bit.get(name, {})
         byte_field = hx.BIT_BYTES.get(name, "flags")
-        old_byte, old_bit = ref[byte_field], ref[name]
+        old_byte, base = reference(cls, byte_field, old_fs)
+        old_bit, bit_base = reference(cls, name, old_fs)
+        if old_byte is None or old_bit is None or base != bit_base:
+            out.append(Finding(cls, f"{byte_field} / {name}", old_byte or 0, None, 0, 0, 0, "not checked",
+                               "no earlier layout reads this flag"))
+            continue
+        delta = new_fs - base
         scores = []
-        for off in _candidates(old_byte, new_fs - old_fs):
+        for off in _candidates(old_byte, delta):
             for b in range(8):
                 agree = sum(bool(objs[i].raw[off] >> b & 1) == v for i, v in labels.items())
                 scores.append((agree, off, 1 << b))
@@ -408,9 +443,12 @@ def _probe_bits(tr: Truth, cls: int, old_fs: int, new_fs: int) -> list[Finding]:
         n = len(labels)
         positives = sum(labels.values())
         found = (n >= MIN_EVIDENCE and positives >= 2 and best == n and runner < n)
-        out.append(Finding(cls, f"{byte_field} / {name}", old_byte, off if found else None, best, n, runner,
-                           "found" if found else "ambiguous" if n else "no evidence",
-                           f"bit {old_bit:#04x} -> {bit:#04x}" + ("" if found else f"; {positives} positive examples")))
+        f = Finding(cls, f"{byte_field} / {name}", old_byte, off if found else None, best, n, runner,
+                    "found" if found else "ambiguous" if n else "no evidence",
+                    f"bit {old_bit:#04x} -> {bit:#04x}" + ("" if found else f"; {positives} positive examples"),
+                    bit=bit if found else None)
+        f.context = ((cls, base), old_bit, delta, labels, best)  # type: ignore[attr-defined]
+        out.append(f)
     # A flag with too few examples of its own may move with a flag that was found: same byte, same bit shift.
     sure = next((f for f in out if f.status == "found"), None)
     for f in out:
@@ -418,14 +456,76 @@ def _probe_bits(tr: Truth, cls: int, old_fs: int, new_fs: int) -> list[Finding]:
             name, sname = f.field.split(" / ")[1], sure.field.split(" / ")[1]
             if f.field.split(" / ")[0] != sure.field.split(" / ")[0]:
                 continue  # another byte: nothing says it moved the same way
-            factor = int(sure.note.split("-> ")[1].split()[0], 16) / ref[sname]
-            bit = int(ref[name] * factor)
-            labels = labels_by_bit[name]
+            ref_bit, ref_sbit = reference(cls, name, old_fs)[0], reference(cls, sname, old_fs)[0]
+            if not ref_bit or not ref_sbit:
+                continue
+            bit = int(ref_bit * (sure.bit / ref_sbit))
+            labels = labels_by_bit.get(name, {})
             agree = sum(bool(objs[i].raw[sure.new] & bit) == v for i, v in labels.items())
             if 0 < bit < 256 and labels and agree == len(labels):
-                f.new, f.matched, f.total, f.status = sure.new, agree, len(labels), "derived"
-                f.note = f"bit {ref[name]:#04x} -> {bit:#04x}, moved like {sname}; agrees with all {len(labels)} known"
+                f.new, f.matched, f.total, f.status, f.bit = sure.new, agree, len(labels), "derived", bit
+                f.note = f"bit {ref_bit:#04x} -> {bit:#04x}, moved like {sname}; agrees with all {len(labels)} known"
+    for f in out:
+        if f.status not in PLACED and fps and hasattr(f, "context"):
+            old_key, old_bit, delta, labels, best = f.context
+            _bit_from_fingerprint(f, fps, old_key, (cls, new_fs), old_bit, delta,
+                                  lambda o, m, labels=labels: sum(bool(objs[i].raw[o] & m) == v for i, v in labels.items()),
+                                  best)
     return out
+
+
+def _bit_from_fingerprint(f: Finding, fps, old_key, new_key, old_mask: int, delta: int, agree, best: int) -> None:
+    """Place a flag bit the archive cannot place, if the fingerprints agree on one place and that place
+    does no worse against the archive than any other."""
+    from .layouts import place_bit
+
+    old_fp, new_fp = fps.get(old_key), fps.get(new_key)
+    if old_fp is None or new_fp is None:
+        return
+    hit, dist, second = place_bit(old_fp, new_fp, f.old, old_mask, range(f.old + min(0, delta) - 1, f.old + max(0, delta) + 2))
+    if hit is None or (f.total and agree(*hit) < best):
+        return
+    f.new, f.bit, f.status = hit[0], hit[1], "fingerprint"
+    f.note = f"bit {old_mask:#04x} -> {hit[1]:#04x}; bit frequencies around it match (distance {dist:.3f}, next {second:.3f})"
+
+
+def _claimed_runner_up(res: ClassResult) -> None:
+    """An ambiguous field whose runner-up is the place of another placed field of the same class
+    (two strings that are often equal, such as a body and its full form) is found at its best place."""
+    taken = {f.new: f.field for f in res.findings if f.status in PLACED and f.new is not None and "/" not in f.field}
+    for f in res.findings:
+        scores = getattr(f, "scores", None)
+        if f.status != "ambiguous" or not scores or not f.total:
+            continue
+        ranked = sorted(((v, off) for off, v in scores.items() if off not in taken), reverse=True)
+        if not ranked:
+            continue
+        (best, off), runner = ranked[0], (ranked[1][0] if len(ranked) > 1 else 0)
+        if best >= MIN_SHARE * f.total and runner <= MAX_RUNNER_UP * best and best == max(scores.values()):
+            others = sorted({taken[o] for o, v in scores.items() if o in taken and v > MAX_RUNNER_UP * best})
+            f.new, f.status, f.runner_up = off, "found", runner
+            f.note = f"next best is the place of {', '.join(others)}; apart from that {runner}"
+
+
+def _field_from_fingerprint(res: ClassResult, fps, delta_of) -> None:
+    """Fields still unplaced: place them from the fingerprints, where those agree on one place and that
+    place scores as well as any other against the archive."""
+    from .layouts import place_field
+
+    for f in res.findings:
+        if f.status in PLACED or "/" in f.field or f.field == "strings":
+            continue
+        base, delta = delta_of(f.field)
+        old_fp, new_fp = fps.get((res.cls, base)), fps.get((res.cls, res.new_fs))
+        if old_fp is None or new_fp is None:
+            continue
+        hit, dist, second = place_field(old_fp, new_fp, f.old, _candidates(f.old, delta))
+        scores = getattr(f, "scores", None) or {}
+        if hit is None or (scores and f.total and scores.get(hit, 0) < max(scores.values())):
+            continue
+        f.new, f.status = hit, "fingerprint"
+        f.note = (f"bytes around it match (distance {dist:.3f}, next {second:.3f})"
+                  + (f"; archive {scores.get(hit, 0)}/{f.total}" if f.total else ""))
 
 
 def _neighbour_shifts(res: ClassResult, offset: int) -> tuple[int | None, int | None]:
@@ -456,7 +556,7 @@ def _derive_strings(res: ClassResult, old: tuple[int, ...]) -> Finding:
     starts exactly where it is). Accepted only if the attendee anchor itself was found."""
     anchor = next((f for f in res.findings if f.field == "attendees"), None)
     new: list[int] = []
-    exact = {f.old: f.new - f.old for f in res.findings if f.status in ("found", "derived") and f.new is not None
+    exact = {f.old: f.new - f.old for f in res.findings if f.status in PLACED and f.new is not None
              and "/" not in f.field}
     for s in old:
         if s in exact:
@@ -464,7 +564,7 @@ def _derive_strings(res: ClassResult, old: tuple[int, ...]) -> Finding:
             continue
         lo, hi = _neighbour_shifts(res, s)
         shifts = [d for d in (lo, hi) if d is not None]
-        if not shifts or not anchor or anchor.status != "found":
+        if not shifts or not anchor or anchor.status not in PLACED:
             return Finding(res.cls, "strings", 0, None, 0, 0, 0, "ambiguous", "could not derive from neighbouring fields")
         new += [s + d for d in range(min(shifts), max(shifts) + 1)]
     new = sorted(set(new))
@@ -519,18 +619,30 @@ def known_sizes(reference: str) -> dict[int, set[int]]:
 
 
 def probe_classes(objs, conn: sqlite3.Connection, mismatches: Iterable[tuple[int, int]],
-                  reference: str | None = None) -> list[ClassResult]:
-    reference_name, ref = reference_build(reference)
+                  reference_name: str | None = None, fingerprints=None) -> list[ClassResult]:
+    """`fingerprints`: saved ones, keyed (class, size); the new store's own are added here."""
+    from .layouts import fingerprint
+
+    reference_name, ref = reference_build(reference_name)
     new = dict(mismatches)
     tr = Truth(objs, conn, ref, new)
+    fps = dict(fingerprints or {})
     out = []
     for cls, new_fs in sorted(new.items()):
         old_fs = ref[cls]
+        if fps:
+            fps[(cls, new_fs)] = fingerprint(objs, cls, new_fs)
         res = ClassResult(cls, old_fs, new_fs, len(tr.newest(cls, new_fs)))
         fields = hx.FIELDS[(cls, old_fs)]
         sources = FIELD_SOURCES[cls](tr, new_fs) if cls in FIELD_SOURCES else {}
-        for name, old in fields.items():
+        bases = {}
+        for name in fields:
             if name in ("flags", "strings") or name.endswith("_bit") or name in hx.BIT_BYTES.values():
+                continue
+            old, base = reference(cls, name, old_fs)
+            bases[name] = (base, new_fs - base)
+            if old is None:
+                res.findings.append(Finding(cls, name, 0, None, 0, 0, 0, "not checked", "no earlier layout reads it"))
                 continue
             if name not in sources:
                 res.findings.append(Finding(cls, name, old, None, 0, 0, 0, "not checked",
@@ -538,13 +650,17 @@ def probe_classes(objs, conn: sqlite3.Connection, mismatches: Iterable[tuple[int
                 continue
             pairs, check, *opts = sources[name]
             opts = opts[0] if opts else {}
-            off, best, n, runner, status, note, scores = _score(pairs, check, old, new_fs - old_fs, **opts)
+            off, best, n, runner, status, note, scores = _score(pairs, check, old, new_fs - base, **opts)
             finding = Finding(cls, name, old, off, best, n, runner, status, note)
             finding.scores = scores  # type: ignore[attr-defined]
             res.findings.append(finding)
         _derive_from_neighbours(res)
+        _claimed_runner_up(res)
+        if fps:
+            _field_from_fingerprint(res, fps, lambda name, bases=bases: bases[name])
+            _derive_from_neighbours(res)
         if "flags" in fields:
-            res.findings += _probe_bits(tr, cls, old_fs, new_fs)
+            res.findings += _probe_bits(tr, cls, old_fs, new_fs, fps)
         if "strings" in fields:
             res.findings.append(_derive_strings(res, fields["strings"]))
         out.append(res)
@@ -580,12 +696,18 @@ def mismatched_sizes(objs, reference: str | None = None) -> dict[int, int]:
 
 
 def probe(hxd: Path, archive_db: Path, *, outlook_version: str | None = None,
-          reference: str | None = None) -> ProbeReport:
-    reference = reference_build(reference)[0]
+          reference: str | None = None, fingerprints=None) -> ProbeReport:
     objs, _ = load_objects(hxd)
+    return probe_objects(objs, archive_db, outlook_version=outlook_version, reference=reference,
+                         fingerprints=fingerprints)
+
+
+def probe_objects(objs, archive_db: Path, *, outlook_version: str | None = None,
+                  reference: str | None = None, fingerprints=None) -> ProbeReport:
+    reference = reference_build(reference)[0]
     conn = sqlite3.connect(f"file:{archive_db}?mode=ro", uri=True)
     try:
-        classes = probe_classes(objs, conn, mismatched_sizes(objs, reference).items(), reference)
+        classes = probe_classes(objs, conn, mismatched_sizes(objs, reference).items(), reference, fingerprints)
     finally:
         conn.close()
     return ProbeReport(datetime.now(timezone.utc).isoformat(timespec="seconds"), outlook_version, reference, classes)
@@ -607,12 +729,11 @@ def proposal_python(rep: ProbeReport, build: str) -> str:
             if f.field == "strings" and f.status == "derived":
                 old["strings"] = f.derived  # type: ignore[attr-defined]
                 continue
-            if f.status not in ("found", "derived"):
+            if f.status not in PLACED:
                 continue
             if " / " in f.field:
-                bit = int(f.note.split("-> ")[1].split(",")[0].split()[0], 16)
                 byte_field, bit_field = f.field.split(" / ")
-                old[byte_field], old[bit_field] = f.new, bit
+                old[byte_field], old[bit_field] = f.new, f.bit
             else:
                 old[f.field] = f.new
         body = ", ".join(f'"{k}": {_fmt(v)}' for k, v in old.items())

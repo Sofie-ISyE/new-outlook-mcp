@@ -62,8 +62,8 @@ def test_layout_change_is_reported_as_drift(archive, tmp_path):
     assert archive.counts()["messages"] == 0 and archive.counts()["events"] == 0
 
 
-@pytest.mark.parametrize("sizes", [hxformat.FS_16_113, hxformat.FS_16_114, hxformat.FS_16_115],
-                         ids=["16.113.4", "16.114.3", "16.115"])
+@pytest.mark.parametrize("sizes", [hxformat.FS_16_113, hxformat.FS_16_114, hxformat.FS_16_115,
+                                   hxformat.FS_16_118], ids=["16.113.4", "16.114.3", "16.115", "16.118"])
 def test_each_build_reads_its_own_offsets(tmp_path, sizes):
     p = tmp_path / "Main Profile"
     p.mkdir()
@@ -94,7 +94,7 @@ def test_unverified_size_between_builds_is_still_refused(tmp_path):
     folder = next(o for o in objs if o.cls == hxformat.C_FOLDER)
     folder.fs = hxformat.FS_16_114[hxformat.C_FOLDER] + 4
     write_store(p / "HxStore.hxd", objs)
-    with pytest.raises(hxformat.HxStoreLayoutError, match=r"class 0x4d: size 0x4dc x1 \(expected 0x4c2 or 0x4d8\)"):
+    with pytest.raises(hxformat.HxStoreLayoutError, match=r"class 0x4d: size 0x4dc x1 \(expected 0x4c2 or 0x4d8 or 0x514\)"):
         hxformat.Store(p / "HxStore.hxd")
 
 
@@ -265,7 +265,8 @@ def test_snapshot_command_writes_files_listing(profile, tmp_path, capsys):
     assert (snap / "attempt1" / "HxStore.hxd").exists()
 
 
-@pytest.mark.parametrize("sizes", [hxformat.FS_16_114, hxformat.FS_16_115], ids=["16.114.3", "16.115"])
+@pytest.mark.parametrize("sizes", [hxformat.FS_16_114, hxformat.FS_16_115, hxformat.FS_16_118],
+                         ids=["16.114.3", "16.115", "16.118"])
 def test_each_build_reads_its_own_event_and_attachment_offsets(tmp_path, sizes):
     p = tmp_path / "Main Profile"
     p.mkdir()
@@ -590,7 +591,8 @@ def _series_store(tmp_path, sizes, make):
     return p
 
 
-@pytest.mark.parametrize("sizes", [hxformat.FS_16_114, hxformat.FS_16_115], ids=["16.114.3", "16.115"])
+@pytest.mark.parametrize("sizes", [hxformat.FS_16_114, hxformat.FS_16_115, hxformat.FS_16_118],
+                         ids=["16.114.3", "16.115", "16.118"])
 def test_every_recurrence_pattern_becomes_its_rrule(tmp_path, sizes):
     def make(event):
         return [event(0xA000 + i, uid=f"040000008200E00074C5B7101A82E0080000000{i:04d}", subject=f"Series {i}",

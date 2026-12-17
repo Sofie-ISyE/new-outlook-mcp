@@ -115,10 +115,14 @@ def _run_layout_probe(db: Path, hxstore: Path | None = None, *, reference: str |
     if not source.is_file():
         print(f"no HxStore at {source}", file=sys.stderr)
         return None
+    from . import layouts
+
+    layouts.ensure_loaded()
     with tempfile.TemporaryDirectory(prefix="layout-probe-") as tmp:
         copy = Path(tmp) / source.name
         shutil.copyfile(source, copy)
-        return layoutprobe.probe(copy, db, outlook_version=doctor.outlook_version(), reference=reference)
+        return layoutprobe.probe(copy, db, outlook_version=doctor.outlook_version(), reference=reference,
+                                 fingerprints=layouts.load_fingerprints())
 
 
 _LAYOUT_SIZES = re.compile(r"class (0x[0-9a-f]+): size (0x[0-9a-f]+)")
@@ -330,6 +334,34 @@ def cmd_launchd(args) -> int:
         return 0
     removed = launchd.uninstall(watch=args.watch)
     print("removed " + str(launchd.plist_path(label)) if removed else "no LaunchAgent installed")
+    return 0
+
+
+def cmd_layouts(args) -> int:
+    """List the layouts learned on this Mac, or forget one."""
+    from . import layouts
+
+    if args.action == "forget":
+        if not args.build:
+            print("name the build to forget (see `new-outlook layouts`)", file=sys.stderr)
+            return 2
+        if not layouts.forget(args.build):
+            print(f"no learned layout called {args.build!r}", file=sys.stderr)
+            return 1
+        print(f"forgot {args.build}. The next sync learns the layout again, or stops if it cannot.")
+        return 0
+    entries = layouts.read_learned()
+    if not entries:
+        print("No learned layouts: every layout in use is in the code.")
+    for e in entries:
+        print(f"{e['build']}  (learned {e.get('learned', '?')}; {', '.join(f'{c}={fs}' for c, fs in e['sizes'].items())})")
+        for label, key in (("placed from fingerprints", "from_fingerprint"), ("not read", "unread")):
+            for cls, fields in (e.get(key) or {}).items():
+                print(f"  {label}: {cls} {', '.join(fields)}")
+        if e.get("report"):
+            print(f"  report and proposal for hxformat.py: {e['report']}")
+    fps = layouts.load_fingerprints()
+    print(f"fingerprints saved for {len(fps)} layouts in {layouts.fingerprints_path()}")
     return 0
 
 
@@ -635,6 +667,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reference", help="known build to compare with (default: the newest); "
                                        "an older one tests the probe on a layout already solved")
     s.set_defaults(func=cmd_layout_probe)
+
+    s = sub.add_parser("layouts", help="list the cache layouts learned on this Mac after an Outlook update, "
+                       "or forget one")
+    s.add_argument("action", nargs="?", choices=("list", "forget"), default="list")
+    s.add_argument("build", nargs="?", help="for forget: the learned build's name, as listed")
+    s.set_defaults(func=cmd_layouts)
 
     s = sub.add_parser("doctor", help="check file access, cache layout, archive age and agents, with a fix for each problem")
     s.add_argument("--json", action="store_true")

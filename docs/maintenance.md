@@ -18,26 +18,26 @@
 - Folders are flat, by name: where New Outlook stores nesting has not been found.
 - Search by meaning has no similarity cutoff, does not re-embed messages that a later sync completes, and does not cover orphan files. See [semantic-search.md](semantic-search.md#limits).
 
-## When an Outlook update breaks the import
+## When an Outlook update changes the cache
 
-New Outlook's cache format is undocumented and can change with any update. The importer checks the format version and the fixed size of every object class it reads. When a layout no longer matches, the import:
+New Outlook's cache format is undocumented and can change with any update. Most updates add a few bytes to some record classes, which moves the fields after that point. The importer checks the fixed size of every class it reads, and does not read a size it does not know.
 
-- stops with an error that names the class and the sizes it found,
-- imports nothing from that store, so no wrongly decoded data enters the archive,
-- shows a macOS notification when it runs from a LaunchAgent.
+**Usually the sync fixes this itself.** When a size is new, the sync learns the new layout before importing anything (`layouts.py`):
 
-Your archive is unaffected and stays searchable. The legacy archive and ICS feeds keep working.
+1. **From the archive.** Right after an update, the cache still holds hundreds of messages the archive already knows. For each field, every place it could have moved to is scored against those values. A field counts as placed only when one place clearly wins.
+2. **From fingerprints.** Some fields have no evidence in the archive, such as a flag nobody has set yet. After every sync, the importer saves how often each bit of each record class is set (`layout-fingerprints.json`, bit frequencies only, no mail). An inserted byte moves the bytes around a field with it, so the bytes around the field look the same before and after, just shifted. A field is placed this way only when one place matches clearly better than the others, and never against the archive's evidence.
+3. **Fields it cannot place are not read.** They stay empty for new mail instead of being guessed. Subjects, senders, dates, folders and bodies keep coming in.
+4. **The result is checked before use.** The copy is decoded with the new layout and compared with the archive: subjects, dates and folders must agree for 90% of the messages, and event times for 90% of the events. Only then is the layout saved in `learned-layouts.json` and used. Otherwise the import stops, as before.
 
-What happens next, and what to do:
+The run that learns a layout ends with status `warning` and a notification that names the fields placed from fingerprints and the fields not read. `new-outlook doctor` shows a layout learned on this Mac, and lists the fields it doesn't read. `new-outlook layouts` lists learned layouts and `new-outlook layouts forget <build>` drops one. To learn it again, for example after flagging a few messages so the flag can be placed, forget it and sync. Set `NEW_OUTLOOK_LEARN_LAYOUTS=0` to turn learning off.
 
-1. **The layout probe runs by itself.** Right after a sync stops on a changed layout, `new-outlook sync` copies the cache and runs `new-outlook layout-probe` (once per change, not on every retry). For each field of every changed class it tries each place the field could have moved to, and checks which one matches what the archive imported before the update. Flag bits are searched bit by bit. You get a notification, and a report in `~/Library/Application Support/new-outlook-mcp/layout-probe/<time>/`:
-   - `report.txt`: each field marked `found` (one place clearly matches), `derived` (follows from its neighbours and agrees with the archive), `ambiguous` or `no evidence`. Offsets and counts only, no mail.
-   - `proposal.py`: the new sizes and offsets for `importers/hxformat.py`, written only when every field was found or derived.
+A learned layout lives on this Mac only. To add it to the code, take `proposal.py` from its report in `~/Library/Application Support/new-outlook-mcp/layout-probe/<time>/`, add the sizes to `BUILDS` and the offsets to `FIELDS` in `importers/hxformat.py`, and add a dated entry to [hxstore-notes.md](hxstore-notes.md). Paste the report into a Claude session to have this done. Once the code knows a layout, the code's offsets win over a learned one.
 
-   Nothing is applied automatically, and the import stays stopped until the decoder is updated. Run the probe by hand with `new-outlook layout-probe`, or test it on a layout already solved with `--reference 16.114.3 --hxstore <older copy>`. `new-outlook sync --no-probe` skips it.
-2. **Apply the proposal after checking it.** Add the sizes to `BUILDS` and the offsets to `FIELDS`, compare a few recent messages with what Outlook shows (including one with an attachment and one in Sent Items), run the tests, and add a dated entry to [hxstore-notes.md](hxstore-notes.md). Paste the report into a Claude session to have this done.
-3. **If the report has ambiguous fields**, look at those by hand. `new-outlook experiment start drift1 --kind pair` takes a copy for a before/after comparison (it also runs on an unknown layout); follow the printed steps and run `new-outlook experiment finish drift1`.
-4. Run `new-outlook sync --source hxstore`, then `new-outlook doctor`.
+**When learning does not work,** the import stops, imports nothing from that store, and names the class, the sizes it found, and why learning failed. That happens when a message's key, subject, date, folder or sender (or the equivalent for folders, attachments and events) can't be placed, or when the check against the archive fails. Your archive stays searchable, and the legacy archive and ICS feeds keep working. Then:
+
+1. Read the report the sync saved in `layout-probe/<time>/`. `report.txt` marks each field `found`, `derived` (from its neighbours), `fingerprint`, `ambiguous` or `no evidence`, with offsets and counts only. Run the probe by hand with `new-outlook layout-probe`, or test it on a layout already solved with `--reference 16.115 --hxstore <older copy>`.
+2. If fields are ambiguous, look at them by hand. `new-outlook experiment start drift1 --kind pair` takes a copy for a before/after comparison (it also runs on an unknown layout); follow the printed steps and run `new-outlook experiment finish drift1`.
+3. Update `importers/hxformat.py` as above, run the tests, then `new-outlook sync --source hxstore` and `new-outlook doctor`.
 
 A torn copy, where Outlook wrote to the file during the copy, is retried once. If too many blocks still fail their checksums, the sync is skipped and the watcher backs off for 5 minutes. This is normal while Outlook is busy and needs no action.
 
@@ -48,7 +48,8 @@ Other warnings in `new-outlook status`:
 | A source returned zero records after earlier runs found some | Outlook moved or emptied the file, or the format changed. Check the paths in [getting-started.md](getting-started.md#configuration). |
 | Sync lag is growing | The watcher is not running. `new-outlook launchd install --watch` restarts it. Check the logs in `~/Library/Logs/new-outlook-mcp/`. |
 | Permission errors | The program that opens Outlook's files lacks Full Disk Access. Giving it to Claude is not enough. Run `new-outlook doctor`, and see [getting-started.md](getting-started.md#give-it-access-to-outlooks-files). |
-| HxStore layout changed | Outlook was updated and changed its cache records. Sync refuses to import rather than misread them; `new-outlook doctor` lists the changed classes, and the layout probe report proposes the new offsets (see above). |
+| HxStore layout changed | Outlook was updated and changed its cache records, and learning the new layout did not work. Sync refuses to import rather than misread them; the message says why, and the layout probe report proposes the new offsets (see above). |
+| The new record layout was learned from the archive | Outlook changed its cache records and the sync learned the new layout itself. Nothing to do; the fields it does not read yet are listed, and `new-outlook doctor` shows them too. |
 
 ## Backups
 

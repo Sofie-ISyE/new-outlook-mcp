@@ -181,12 +181,15 @@ def mailbox(profile: Path, *, with_files: bool = True, sizes: dict[int, int] = h
     """Three messages (m1 unread, flagged, high importance, two categories; the others read and plain),
     two attachments, three events. Files/ entries are created when with_files.
 
-    `sizes` picks the Outlook build's layout (hx.FS_16_113, hx.FS_16_114 or hx.FS_16_115).
+    `sizes` picks the Outlook build's layout (hx.FS_16_113, hx.FS_16_114, hx.FS_16_115 or hx.FS_16_118).
     `extra_events(event)` may return more events, built with the same `event(...)` helper.
     """
 
     def at(cls: int, field: str) -> int:
         return hx.FIELDS[(cls, sizes[cls])][field]
+
+    def a(field: str) -> int:
+        return at(hx.C_ATTACHMENT, field)
 
     acct_fs, folder_fs, body_fs = sizes[hx.C_ACCOUNT], sizes[hx.C_FOLDER], sizes[hx.C_BODY]
     att_ref = "~/Files/S0/3/Attachments/0/agenda[1].pdf"
@@ -204,18 +207,17 @@ def mailbox(profile: Path, *, with_files: bool = True, sizes: dict[int, int] = h
 
     def msg(oid, *, subject, frm, mid, sent, received, folder, irt=None, preview="", has_att=False, stamp=1,
             read=True, importance=1, flag=0, flag_due=None, categories=(), sender=None):
-        o = ObjSpec(hx.C_MESSAGE, oid, owner=MAIL_ACCOUNT, stamp=stamp,
-                    strings={0x598: subject, 0x56C: frm[0], 0x574: frm[1], 0x4CC: mid, 0x4D4: "IPM.Note",
-                             0x518: preview},
-                    u64s={0x2D8: ticks(sent), 0x120: ticks(received)},
-                    refs={0x382: (hx.C_FOLDER, folder)},
-                    bytes_at={0x5E6: 0x40 if has_att else 0,
-                              # 0x80 marks an Inbox message on real stores; it must not be taken for the read bit.
-                              at(hx.C_MESSAGE, "state"): (at(hx.C_MESSAGE, "read_bit") if read else 0)
-                              | (0x80 if folder == INBOX else 0)})
-        if irt:
-            o.strings[0x4BC] = irt
         m = lambda field: at(hx.C_MESSAGE, field)  # noqa: E731
+        o = ObjSpec(hx.C_MESSAGE, oid, owner=MAIL_ACCOUNT, stamp=stamp, fs=sizes[hx.C_MESSAGE],
+                    strings={m("subject"): subject, m("from_name"): frm[0], m("from_addr"): frm[1],
+                             m("message_id"): mid, m("message_class"): "IPM.Note", m("preview"): preview},
+                    u64s={m("sent"): ticks(sent), m("received"): ticks(received)},
+                    refs={m("folder_ref"): (hx.C_FOLDER, folder)},
+                    bytes_at={m("flags"): m("has_attachment_bit") if has_att else 0,
+                              # 0x80 marks an Inbox message on real stores; it must not be taken for the read bit.
+                              m("state"): (m("read_bit") if read else 0) | (0x80 if folder == INBOX else 0)})
+        if irt:
+            o.strings[m("in_reply_to")] = irt
         o.u32s[m("importance")] = importance
         o.bytes_at[m("flag_status")] = flag
         # Unset dates hold DateTime.MaxValue, as on real stores.
@@ -226,7 +228,7 @@ def mailbox(profile: Path, *, with_files: bool = True, sizes: dict[int, int] = h
         if sender:
             o.strings[m("sender_name")], o.strings[m("sender_addr")] = sender
         # 51-byte stable id blob (real ones start 00 09 00 2e)
-        o.blobs[0x58C] = b"\x00\x09\x00\x2e" + oid.to_bytes(8, "little") * 5 + b"\x00\x00\x00"
+        o.blobs[m("key")] = b"\x00\x09\x00\x2e" + oid.to_bytes(8, "little") * 5 + b"\x00\x00\x00"
         return o
 
     def rcpt(oid, owner, kind, name, addr):
@@ -250,16 +252,16 @@ def mailbox(profile: Path, *, with_files: bool = True, sizes: dict[int, int] = h
         rcpt(0x6001, 0x5001, 0xCC, "Me", ME),
         rcpt(0x6002, 0x5001, 0xCD, "Ivan Synth", "ivan@example.net"),
         rcpt(0x6003, 0x5001, 0x19D, "Hana Synth", "hana@example.org"),  # reply-to, not a recipient
-        ObjSpec(hx.C_ATTACHMENT, 0x7001, fs=sizes[hx.C_ATTACHMENT], refs={0x1A2: (hx.C_MESSAGE, 0x5001)},
-                strings={0x260: "agenda.pdf", 0x240: "", 0x288: att_ref}, area_one_strings={0x250: "application/pdf"},
-                u64s={0x238: 19}, u32s={0x2B0: 0, 0x270: 2}),
-        ObjSpec(hx.C_ATTACHMENT, 0x7002, fs=sizes[hx.C_ATTACHMENT], refs={0x1A2: (hx.C_MESSAGE, 0x5001)},
-                strings={0x260: "slides.pptx", 0x288: missing_ref},
-                area_one_strings={0x250: "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
-                u64s={0x238: 5000}, u32s={0x2B0: 0, 0x270: 5}),
-        ObjSpec(hx.C_ATTACHMENT, 0x7003, fs=sizes[hx.C_ATTACHMENT], refs={0x1A2: (hx.C_MESSAGE, 0x5001)},
-                strings={0x260: "logo.png", 0x240: "logo@synthetic", 0x288: "~/Files/S0/3/Attachments/0/logo[3].png"},
-                area_one_strings={0x250: "image/png"}, u64s={0x238: 900}, u32s={0x2B0: 2, 0x270: 2}),
+        ObjSpec(hx.C_ATTACHMENT, 0x7001, fs=sizes[hx.C_ATTACHMENT], refs={a("message_ref"): (hx.C_MESSAGE, 0x5001)},
+                strings={a("name"): "agenda.pdf", a("content_id"): "", a("file_ref"): att_ref}, area_one_strings={a("content_type"): "application/pdf"},
+                u64s={a("size"): 19}, u32s={a("inline"): 0, a("download_state"): 2}),
+        ObjSpec(hx.C_ATTACHMENT, 0x7002, fs=sizes[hx.C_ATTACHMENT], refs={a("message_ref"): (hx.C_MESSAGE, 0x5001)},
+                strings={a("name"): "slides.pptx", a("file_ref"): missing_ref},
+                area_one_strings={a("content_type"): "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+                u64s={a("size"): 5000}, u32s={a("inline"): 0, a("download_state"): 5}),
+        ObjSpec(hx.C_ATTACHMENT, 0x7003, fs=sizes[hx.C_ATTACHMENT], refs={a("message_ref"): (hx.C_MESSAGE, 0x5001)},
+                strings={a("name"): "logo.png", a("content_id"): "logo@synthetic", a("file_ref"): "~/Files/S0/3/Attachments/0/logo[3].png"},
+                area_one_strings={a("content_type"): "image/png"}, u64s={a("size"): 900}, u32s={a("inline"): 2, a("download_state"): 2}),
         # m2: my reply in Sent Items; same Message-ID as a legacy message would dedupe.
         msg(0x5002, subject="RE: Workshop agenda", frm=("Me", ME), mid="<hx-2@uni.example.edu>",
             irt="<hx-1@example.org>", sent=datetime(2026, 9, 1, 9, 0, tzinfo=timezone.utc),
