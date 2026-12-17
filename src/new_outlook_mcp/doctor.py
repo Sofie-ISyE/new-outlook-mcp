@@ -94,8 +94,11 @@ def check_layout(hxd: Path, version: str | None) -> Check:
                          "Outlook changed its cache format; the decoder must be updated before syncing works again.")
     mismatch = store.objects.layout_mismatch
     outlook = f"Outlook {version}" if version else "Outlook"
+    sizes = {(c, o.fs) for c, ids in store.by_class.items() for copies in ids.values() for o in copies}
     if not mismatch:
-        return Check("hxstore_layout", "ok", f"{outlook}: record layout matches the decoder")
+        ok = Check("hxstore_layout", "ok", f"{outlook}: record layout matches the decoder")
+        ok.sizes = sizes  # type: ignore[attr-defined]
+        return ok
     changes = ", ".join(f"class {c:#x} {fs:#x} (known: {hxformat.expected_sizes(c)})" for (c, fs) in sorted(mismatch))
     return Check("hxstore_layout", "error", f"{outlook} changed the cache layout: {changes}",
                  "Sync refuses to import until the decoder learns the new layout. Compare snapshots with "
@@ -153,11 +156,46 @@ def check_agents() -> list[Check]:
     return out
 
 
+def check_learned(sizes: set[tuple[int, int]]) -> Check | None:
+    """Say when the cache is read with a layout learned on this Mac, and which fields it does not read."""
+    from . import layouts
+    from .importers import hxformat
+
+    learned = {e["build"]: e for k in sizes if (e := layouts.learned_for(*k))}
+    if not learned:
+        return None
+    unread = sorted({f"{hxformat_name(c)} {f}" for c, fs in sizes for f in hxformat.unknown_fields(c, fs)})
+    names = ", ".join(learned)
+    reports = "; ".join(e.get("report", "") for e in learned.values())
+    fix = ("Add the proposal in the report to importers/hxformat.py so the code knows this layout "
+           f"(paste the report into a Claude session). Report: {reports}")
+    if unread:
+        return Check("hxstore_learned", "warning",
+                     f"reading Outlook's cache with a layout learned on this Mac ({names}); not read yet: {', '.join(unread)}",
+                     "Those fields stay empty for new mail until they can be placed. A flag that is never set "
+                     "cannot be placed: flag or mark a few messages, then `new-outlook layouts forget "
+                     f"'{next(iter(learned))}'` and sync to learn again. " + fix)
+    return Check("hxstore_learned", "ok", f"reading Outlook's cache with a layout learned on this Mac ({names}); "
+                 "every field placed", fix)
+
+
+def hxformat_name(cls: int) -> str:
+    from .layoutprobe import _cname
+
+    return _cname(cls)
+
+
 def run_checks(db: Path | None = None, *, layout: bool = True) -> list[Check]:
+    from . import layouts
+
+    layouts.ensure_loaded()
     hxd = paths.hxstore_path()
     checks = [check_access(hxd)]
     if layout and checks[0].status == "ok":
         checks.append(check_layout(hxd, outlook_version()))
+        learned = check_learned(getattr(checks[-1], "sizes", set()))
+        if learned:
+            checks.append(learned)
     checks.append(check_outlook_app())
     checks.append(check_freshness(db or paths.db_path()))
     if sys.platform == "darwin":

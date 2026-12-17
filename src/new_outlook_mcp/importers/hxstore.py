@@ -62,8 +62,15 @@ class HxStoreImporter(Importer):
     incremental = False  # a live cache: re-read so folder moves and new downloads are picked up
 
     def __init__(self, source_path: Path, *, profile_dir: Path | None = None, index_orphans: bool = True,
-                 include_small_images: bool = False):
+                 include_small_images: bool = False, learn_layouts: bool | None = None):
         super().__init__(source_path)
+        from .. import layouts
+
+        layouts.ensure_loaded()
+        #: Learn a changed cache layout from the archive instead of stopping (see layouts.py).
+        self.learn_layouts = layouts.enabled() if learn_layouts is None else learn_layouts
+        #: Fields the current layout does not read, by name (filled once the store is open).
+        self.unread_fields: set[str] = set()
         #: Index files in Files/ that no record references (see orphans.py).
         self.index_orphans = index_orphans
         self.include_small_images = include_small_images
@@ -95,7 +102,10 @@ class HxStoreImporter(Importer):
             hfl = self.source_path.with_name(HFL_NAME)
             if hfl.exists():
                 shutil.copy2(hfl, target / HFL_NAME)
-            store = hxformat.Store(hxd)  # raises on unknown version or changed layout
+            try:
+                store = hxformat.Store(hxd)  # raises on unknown version or changed layout
+            except hxformat.HxStoreLayoutError as exc:
+                store = self._learn_layout(hxd, exc)
             self.details["copy_attempts"] = attempt
             if best is None or store.blocks.failed_ratio < best[0].blocks.failed_ratio:
                 best = (store, hxd)
@@ -111,6 +121,8 @@ class HxStoreImporter(Importer):
                 f"{b.failed} of {b.found} HxStore blocks failed CRC/LZ4 even after a second copy "
                 "(Outlook was writing heavily); some recent changes may be missing until the next sync")
         self._store = store
+        self._note_unread_fields(store)
+        self._save_fingerprints(store)
         self.details.update({
             "store_version": store.version,
             "blocks_found": b.found, "blocks_ok": b.valid, "blocks_crc_failed": b.crc_failed,
@@ -119,6 +131,44 @@ class HxStoreImporter(Importer):
             "objects": store.object_counts(),
         })
         return hxd
+
+    # ---------------------------------------------------------------- layouts
+
+    def _learn_layout(self, hxd: Path, exc: hxformat.HxStoreLayoutError) -> hxformat.Store:
+        """Outlook changed a record layout: learn it from the archive, or stop as before."""
+        from .. import layouts
+        from ..doctor import outlook_version
+
+        archive = getattr(self, "archive", None)
+        if not self.learn_layouts or archive is None or getattr(archive, "path", None) is None:
+            raise exc
+        try:
+            got = layouts.learn(hxd, Path(archive.path), outlook_version=outlook_version())
+        except Exception as e:  # noqa: BLE001  learning must never hide the original error
+            log.exception("learning the HxStore layout failed")
+            raise hxformat.HxStoreLayoutError(exc.mismatches, learn_failed=f"{type(e).__name__}: {e}") from exc
+        if not got.applied:
+            raise hxformat.HxStoreLayoutError(exc.mismatches, learn_failed=got.reason) from exc
+        note = got.summary()
+        self.stats.warnings.append(
+            f"Outlook changed how it stores mail; the new record layout was learned from the archive and is in use"
+            f" ({got.build}). " + (note + ". " if note else "") + f"Report: {got.report_dir}")
+        self.details["learned_layout"] = got.build
+        return hxformat.Store(hxd)
+
+    def _note_unread_fields(self, store: hxformat.Store) -> None:
+        sizes = {(c, o.fs) for c, ids in store.by_class.items() for copies in ids.values() for o in copies[:1]}
+        self.unread_fields = {f for c, fs in sizes for f in hxformat.unknown_fields(c, fs)}
+        if self.unread_fields:
+            self.details["unread_fields"] = sorted(self.unread_fields)
+
+    def _save_fingerprints(self, store: hxformat.Store) -> None:
+        from .. import layouts
+
+        try:
+            layouts.save_fingerprints(store.by_class)
+        except OSError as e:
+            log.warning("could not save layout fingerprints: %s", e)
 
     # ---------------------------------------------------------------- helpers
 
@@ -220,14 +270,15 @@ class HxStoreImporter(Importer):
         elif m.preview:
             rec.body_text = m.preview
             self.stats.count("messages with preview text only")
-        rec.has_attachment = m.has_attachment
+        rec.has_attachment = bool(m.has_attachment)
         rec.is_read = m.is_read
         rec.importance = m.importance
         rec.flag_status, rec.flag_due, rec.flag_completed = m.flag_status, m.flag_due, m.flag_completed
         rec.categories = m.categories
         if m.categories is None:
             self.stats.count("messages with an unreadable category list")
-        if m.importance is None or m.flag_status is None:
+        if (m.importance is None and "importance" not in self.unread_fields) or (
+                m.flag_status is None and "flag_status" not in self.unread_fields):
             self.stats.count("messages with an unknown importance or flag code")
         for a in m.attachments:
             path = self.resolve_ref(a.file_ref)

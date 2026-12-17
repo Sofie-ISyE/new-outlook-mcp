@@ -138,6 +138,8 @@ def run_import(
         elif res.seen and res.errors > max(5, res.seen // 10):
             res.status = "warning"
             notes.insert(0, f"{res.errors} of {res.seen} records failed to import")
+        if res.details.get("learned_layout"):
+            res.status = "warning"  # once, on the run that learned it, so the user hears about it
         res.message = "; ".join(notes[:10])
     except Exception as exc:
         log.exception("%s import failed", name)

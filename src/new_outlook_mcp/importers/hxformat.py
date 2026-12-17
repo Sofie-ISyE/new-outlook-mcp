@@ -61,9 +61,13 @@ FS_16_115 = FS_16_114 | {C_ACCOUNT: 0x1A12, C_EVENT: 0x459, C_BODY: 0x752, C_ATT
 FS_16_118 = FS_16_115 | {C_ACCOUNT: 0x1A34, C_FOLDER: 0x514, C_MESSAGE: 0x610, C_BODY: 0x762, C_ATTACHMENT: 0x326}
 BUILDS = {"16.113.4": FS_16_113, "16.114.3": FS_16_114, "16.115": FS_16_115, "16.118": FS_16_118}  # oldest first
 EXPECTED_FS = {c: tuple(sorted({b[c] for b in BUILDS.values()})) for c in FS_16_113}
+#: Builds that are part of the code; anything else in BUILDS was learned on this Mac (see layouts.py).
+CODE_BUILDS = tuple(BUILDS)
 
 # Field offsets per layout, keyed by (class, fs). Every offset the decoder reads is here, so a new
 # layout is data only: add its sizes to BUILDS and its offsets below (`new-outlook layout-probe` proposes them).
+# An offset of None means the field is not read in that layout: a layout learned on this Mac leaves out
+# the fields it could not place, and the decoder then reports them as unknown instead of guessing.
 _MESSAGE = {"key": 0x58C, "subject": 0x598, "topic": 0x4EC, "from_name": 0x56C, "from_addr": 0x574,
             "message_id": 0x4CC, "in_reply_to": 0x4BC, "message_class": 0x4D4, "preview": 0x518,
             "sent": 0x2D8, "received": 0x120, "modified": 0x178, "folder_ref": 0x382, "flags": 0x5E6,
@@ -98,9 +102,10 @@ FIELDS = {
     (C_FOLDER, 0x4C2): {"name": 0x434, "type": 0x47C},
     (C_FOLDER, 0x4D8): {"name": 0x448, "type": 0x490},
     (C_FOLDER, 0x514): {"name": 0x484, "type": 0x4CC},
-    # 16.118: the flag bytes moved up one byte, and the attachment and read bits moved up within them.
-    # flag_status is unverified (no flagged mail in the evidence); nothing around it moved.
-    (C_MESSAGE, 0x610): _MESSAGE | {"flags": 0x5E7, "has_attachment_bit": 0x80, "state": 0x5EB, "read_bit": 0x08},
+    # 16.118: one byte was inserted at +0x5c7, so everything from flag_status on moved up one byte; the
+    # attachment and read bits also moved up within their bytes.
+    (C_MESSAGE, 0x610): _MESSAGE | {"flag_status": 0x5CD, "flags": 0x5E7, "has_attachment_bit": 0x80,
+                                    "state": 0x5EB, "read_bit": 0x08},
     (C_BODY, 0x740): {"html": 0x678, "file": 0x2B2},
     # "html" is the part this message added; "html_full" the whole body with quoted history. Not located on 0x740.
     (C_BODY, 0x74E): {"html": 0x684, "html_full": 0x67C, "file": 0x2BA},
@@ -121,10 +126,13 @@ FIELDS = {
                        "strings": (0x2BC, 0x308, 0x30C, 0x348, 0x378, 0x380, 0x3D8, 0x404)},
 }
 # Classes whose offsets are the same in every build so far.
-for _cls, _fields in ((C_MESSAGE, _MESSAGE), (C_RECIPIENT, _RECIPIENT), (C_ATTACHMENT, _ATTACHMENT),
-                      (C_MAIL_ACCOUNT, _MAIL_ACCOUNT), (C_FILE, _FILE), (C_EVENT_DETAIL, _EVENT_DETAIL)):
+_SAME_IN_EVERY_BUILD = {C_MESSAGE: _MESSAGE, C_RECIPIENT: _RECIPIENT, C_ATTACHMENT: _ATTACHMENT,
+                        C_MAIL_ACCOUNT: _MAIL_ACCOUNT, C_FILE: _FILE, C_EVENT_DETAIL: _EVENT_DETAIL}
+for _cls, _fields in _SAME_IN_EVERY_BUILD.items():
     for _fs in EXPECTED_FS[_cls]:
         FIELDS.setdefault((_cls, _fs), _fields)
+#: Layouts that are part of the code. A learned layout never replaces one of these.
+CODE_FIELDS = frozenset(FIELDS)
 
 RECIPIENT_KIND = {0xCC: "to", 0xCD: "cc", 0xCE: "bcc", 0x19D: "reply_to"}
 IMPORTANCE = {0: "low", 1: "normal", 2: "high"}
@@ -136,6 +144,27 @@ ATTENDEE_RESPONSE = {0: "accepted", 1: "tentative", 2: "declined", 4: "none"}
 SHOW_AS = {0: "free", 1: "tentative", 2: "busy", 3: "oof"}
 EVENT_TYPE = {0: "single", 1: "occurrence", 2: "exception", 3: "master"}
 DAYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+
+
+def register_layout(build: str, sizes: dict[int, int], fields: dict[tuple[int, int], dict]) -> None:
+    """Add a layout that is not in the code (one learned by layouts.py). Sizes the code already
+    knows keep the code's offsets."""
+    newest = list(BUILDS.values())[-1]
+    BUILDS[build] = newest | sizes
+    for key, f in fields.items():
+        if key not in CODE_FIELDS:
+            FIELDS[key] = dict(f)
+    for c in EXPECTED_FS:
+        EXPECTED_FS[c] = tuple(sorted({b[c] for b in BUILDS.values() if c in b}))
+    for c, sizes_of_c in EXPECTED_FS.items():
+        for fs in sizes_of_c:
+            if (c, fs) not in FIELDS and c in _SAME_IN_EVERY_BUILD:
+                FIELDS[(c, fs)] = dict(_SAME_IN_EVERY_BUILD[c])
+
+
+def unknown_fields(cls: int, fs: int) -> list[str]:
+    """Fields the decoder does not read in this layout."""
+    return sorted(k for k, v in FIELDS.get((cls, fs), {}).items() if v is None)
 
 
 def expected_sizes(cls: int) -> str:
@@ -153,15 +182,16 @@ class HxStoreLayoutError(HxStoreFormatError):
     EXPECTED_FS. An Outlook update that changes a layout must be looked at.
     """
 
-    def __init__(self, mismatches: dict[tuple[int, int], int]):
+    def __init__(self, mismatches: dict[tuple[int, int], int], *, learn_failed: str | None = None):
         self.mismatches = dict(mismatches)
         parts = ", ".join(
             f"class {c:#x}: size {fs:#x} x{n} (expected {expected_sizes(c)})"
             for (c, fs), n in sorted(self.mismatches.items())
         )
+        learned = f" Learning the new layout automatically did not work: {learn_failed}." if learn_failed else ""
         super().__init__(f"HxStore layout changed, refusing to import ({parts}). "
-                         "Outlook was probably updated; the decoder needs new offsets. "
-                         "`new-outlook layout-probe` proposes them.")
+                         "Outlook was probably updated; the decoder needs new offsets." + learned +
+                         " `new-outlook layout-probe` proposes them.")
 
 
 # ------------------------------------------------------------------- LZ4
@@ -305,18 +335,27 @@ class Obj:
     raw: bytes
     block: int
 
-    def at(self, field: str) -> int:
-        """Offset of a field whose place depends on the layout (see FIELDS)."""
+    def at(self, field: str) -> int | None:
+        """Offset of a field whose place depends on the layout (see FIELDS); None if it is not read."""
         return FIELDS[(self.cls, self.fs)][field]
 
-    def u32(self, rel: int) -> int:
-        return struct.unpack_from("<I", self.raw, rel)[0]
+    # Every reader takes None for a field that is not read in this layout, and then returns None.
+    def u32(self, rel: int | None) -> int | None:
+        return None if rel is None else struct.unpack_from("<I", self.raw, rel)[0]
 
-    def u64(self, rel: int) -> int:
-        return struct.unpack_from("<Q", self.raw, rel)[0]
+    def u64(self, rel: int | None) -> int | None:
+        return None if rel is None else struct.unpack_from("<Q", self.raw, rel)[0]
 
-    def span(self, rel: int) -> tuple[int, int] | None:
-        if rel + 8 > self.fs:
+    def byte(self, rel: int | None) -> int | None:
+        return None if rel is None else self.raw[rel]
+
+    def bit(self, byte_field: str, bit_field: str) -> bool | None:
+        """A flag bit, or None when its byte or its bit is not read in this layout."""
+        rel, mask = self.at(byte_field), self.at(bit_field)
+        return None if rel is None or mask is None else bool(self.raw[rel] & mask)
+
+    def span(self, rel: int | None) -> tuple[int, int] | None:
+        if rel is None or rel + 8 > self.fs:
             return None
         off, ln = struct.unpack_from("<II", self.raw, rel)
         n = ln & 0x7FFFFFFF
@@ -327,7 +366,7 @@ class Obj:
             return None
         return start, start + n
 
-    def text(self, rel: int) -> str | None:
+    def text(self, rel: int | None) -> str | None:
         sp = self.span(rel)
         if not sp:
             return None
@@ -337,13 +376,13 @@ class Obj:
         t = b[:-2].decode("utf-16-le", "replace")
         return None if "\0" in t else (t or None)
 
-    def blob(self, rel: int) -> bytes | None:
+    def blob(self, rel: int | None) -> bytes | None:
         sp = self.span(rel)
         return self.raw[sp[0]:sp[1]] if sp else None
 
-    def ref_id(self, rel: int, cls: int | None = None) -> int | None:
+    def ref_id(self, rel: int | None, cls: int | None = None) -> int | None:
         """Typed 46-byte reference at `rel`: u16 class, ..., u64 id at rel + 10."""
-        if rel + 18 > self.fs:
+        if rel is None or rel + 18 > self.fs:
             return None
         if cls is not None and struct.unpack_from("<H", self.raw, rel)[0] != cls:
             return None
@@ -478,8 +517,8 @@ class HxMessage:
     preview: str | None
     body_html: str | None
     body_file_ref: str | None  # "~/Files/S0/<n>/EFMData/<k>.dat" (gzip HTML)
-    has_attachment: bool
-    is_read: bool
+    has_attachment: bool | None  # None: not read in this layout
+    is_read: bool | None
     importance: str | None  # "low", "normal", "high"; None for a code not seen so far
     flag_status: str | None  # "none", "flagged", "complete"; None for a code not seen so far
     flag_start: datetime | None
@@ -547,7 +586,7 @@ def iter_messages(store: Store) -> Iterator[HxMessage]:
     atts: dict[int, list[HxAttachment]] = collections.defaultdict(list)
     for aid, c in store.by_class[C_ATTACHMENT].items():
         ob = store.latest(c)
-        atts[ob.u64(ob.at("message_ref") + 10)].append(HxAttachment(
+        atts[ob.ref_id(ob.at("message_ref"))].append(HxAttachment(
             local_id=aid,
             name=store.first(c, lambda o: o.text(o.at("name"))),
             size=ob.u64(ob.at("size")) or None,
@@ -576,7 +615,7 @@ def iter_messages(store: Store) -> Iterator[HxMessage]:
                 return store.first(fc, lambda f: f.text(f.at("path"))) if fc else None
 
             body_file = store.first(bodies, _bfile)
-        fname, ftype = folders.get(ob.u64(ob.at("folder_ref") + 10), (None, None))
+        fname, ftype = folders.get(ob.ref_id(ob.at("folder_ref")), (None, None))
         rc = rcpts.get(mid, {})
         yield HxMessage(
             local_id=mid,
@@ -601,10 +640,10 @@ def iter_messages(store: Store) -> Iterator[HxMessage]:
             preview=store.first(c, lambda o: o.text(o.at("preview"))),
             body_html=body_html,
             body_file_ref=body_file,
-            has_attachment=bool(ob.raw[ob.at("flags")] & ob.at("has_attachment_bit")),
-            is_read=bool(ob.raw[ob.at("state")] & ob.at("read_bit")),
+            has_attachment=ob.bit("flags", "has_attachment_bit"),
+            is_read=ob.bit("state", "read_bit"),
             importance=IMPORTANCE.get(ob.u32(ob.at("importance"))),
-            flag_status=FLAG_STATUS.get(ob.raw[ob.at("flag_status")]),
+            flag_status=FLAG_STATUS.get(ob.byte(ob.at("flag_status"))),
             flag_start=ticks(ob.u64(ob.at("flag_start"))),
             flag_due=ticks(ob.u64(ob.at("flag_due"))),
             flag_completed=ticks(ob.u64(ob.at("flag_completed"))),
@@ -649,6 +688,8 @@ def _attendees(ob: Obj) -> list[dict] | None:
     if not sp:
         return None
     o, pos = ob.raw, sp[1]
+    if ob.at("strings") is None:
+        return None
     spans = [s for s in (ob.span(r) for r in ob.at("strings")) if s]
     for _ in range(8):
         nxt = [e for s, e in spans if s == pos and e > pos]
@@ -717,8 +758,8 @@ def _recurrence(ob: Obj) -> str | None:
     or a weekday list and a week index; yearly a month before either of those. The range block is
     the series start date, then nothing, an end date, or a u32 count.
     """
-    kind = REC_PATTERN.get(ob.raw[ob.at("rec_type")])
-    range_field = REC_RANGE.get(ob.raw[ob.at("rec_range")])
+    kind = REC_PATTERN.get(ob.byte(ob.at("rec_type")))
+    range_field = REC_RANGE.get(ob.byte(ob.at("rec_range")))
     if not kind or not range_field:
         return None
     b, rng = _area_one_blob(ob, ob.at(kind[0])), _area_one_blob(ob, ob.at(range_field))
@@ -814,7 +855,6 @@ def iter_events(store: Store) -> Iterator[HxEvent]:
         rrule = _recurrence(ob) if etype == "master" else None
         deleted = (_occurrence_list(ob, ob.at("rec_deleted")) if etype == "master" else None) or []
         changed = (_occurrence_list(ob, ob.at("rec_modified")) if etype == "master" else None) or []
-        flags = ob.raw[ob.at("flags")]
         cal_name, cal_account = calendars.get(ob.u64(ob.at("calendar")), (None, None))
         yield HxEvent(
             local_id=eid,
@@ -823,8 +863,8 @@ def iter_events(store: Store) -> Iterator[HxEvent]:
             start=ticks(ob.u64(ob.at("start"))),
             end=ticks(ob.u64(ob.at("end"))),
             tz=ob.text(ob.at("tz")),
-            all_day=bool(flags & ob.at("all_day_bit")),
-            is_cancelled=bool(flags & ob.at("cancelled_bit")),
+            all_day=bool(ob.bit("flags", "all_day_bit")),
+            is_cancelled=bool(ob.bit("flags", "cancelled_bit")),
             location=ob.text(ob.at("location")),
             organizer_name=ob.text(ob.at("org_name")),
             organizer_addr=ob.text(ob.at("org_addr")),
