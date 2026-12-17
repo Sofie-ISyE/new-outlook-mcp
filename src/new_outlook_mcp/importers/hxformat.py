@@ -1,6 +1,6 @@
 """Decoder for New Outlook's HxStore.hxd ("Nostromo" container, version 'i').
 
-Measured on New Outlook for Mac 16.113.4, 16.114.3 and 16.115. See docs/hxstore-notes.md for the
+Measured on New Outlook for Mac 16.113.4, 16.114.3, 16.115 and 16.118. See docs/hxstore-notes.md for the
 full description, confidence levels and open questions. Stdlib only.
 
 Container: 4 KiB file header, then blocks on 512-byte boundaries. A block is a
@@ -58,7 +58,8 @@ FS_16_113 = {
 }
 FS_16_114 = FS_16_113 | {C_ACCOUNT: 0x19D0, C_FOLDER: 0x4D8, C_BODY: 0x74E}
 FS_16_115 = FS_16_114 | {C_ACCOUNT: 0x1A12, C_EVENT: 0x459, C_BODY: 0x752, C_ATTACHMENT: 0x31E}
-BUILDS = {"16.113.4": FS_16_113, "16.114.3": FS_16_114, "16.115": FS_16_115}  # oldest first
+FS_16_118 = FS_16_115 | {C_ACCOUNT: 0x1A34, C_FOLDER: 0x514, C_MESSAGE: 0x610, C_BODY: 0x762, C_ATTACHMENT: 0x326}
+BUILDS = {"16.113.4": FS_16_113, "16.114.3": FS_16_114, "16.115": FS_16_115, "16.118": FS_16_118}  # oldest first
 EXPECTED_FS = {c: tuple(sorted({b[c] for b in BUILDS.values()})) for c in FS_16_113}
 
 # Field offsets per layout, keyed by (class, fs). Every offset the decoder reads is here, so a new
@@ -93,12 +94,20 @@ FIELDS = {
     (C_ACCOUNT, 0x1992): {"smtp": 0x156C},
     (C_ACCOUNT, 0x19D0): {"smtp": 0x159C},
     (C_ACCOUNT, 0x1A12): {"smtp": 0x15D4},
+    (C_ACCOUNT, 0x1A34): {"smtp": 0x15E8},
     (C_FOLDER, 0x4C2): {"name": 0x434, "type": 0x47C},
     (C_FOLDER, 0x4D8): {"name": 0x448, "type": 0x490},
+    (C_FOLDER, 0x514): {"name": 0x484, "type": 0x4CC},
+    # 16.118: the flag bytes moved up one byte, and the attachment and read bits moved up within them.
+    # flag_status is unverified (no flagged mail in the evidence); nothing around it moved.
+    (C_MESSAGE, 0x610): _MESSAGE | {"flags": 0x5E7, "has_attachment_bit": 0x80, "state": 0x5EB, "read_bit": 0x08},
     (C_BODY, 0x740): {"html": 0x678, "file": 0x2B2},
     # "html" is the part this message added; "html_full" the whole body with quoted history. Not located on 0x740.
     (C_BODY, 0x74E): {"html": 0x684, "html_full": 0x67C, "file": 0x2BA},
     (C_BODY, 0x752): {"html": 0x684, "html_full": 0x67C, "file": 0x2BA},
+    (C_BODY, 0x762): {"html": 0x694, "html_full": 0x68C, "file": 0x2BA},
+    (C_ATTACHMENT, 0x326): _ATTACHMENT | {"name": 0x268, "content_type": 0x258, "content_id": 0x248, "inline": 0x2B8,
+                                         "file_ref": 0x290, "download_state": 0x278},
     # Event fields from +0x30c on moved 4 bytes in 16.115, and the all-day and cancelled flags moved up one bit.
     (C_EVENT, 0x455): _EVENT_FIXED | {"uid": 0x334, "subject": 0x400, "tz": 0x30C, "location": 0x344, "org_name": 0x374,
                        "org_addr": 0x37C, "attendees": 0x36C, "show_as": 0x330, "event_type": 0x388,

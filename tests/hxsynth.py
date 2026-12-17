@@ -181,12 +181,15 @@ def mailbox(profile: Path, *, with_files: bool = True, sizes: dict[int, int] = h
     """Three messages (m1 unread, flagged, high importance, two categories; the others read and plain),
     two attachments, three events. Files/ entries are created when with_files.
 
-    `sizes` picks the Outlook build's layout (hx.FS_16_113, hx.FS_16_114 or hx.FS_16_115).
+    `sizes` picks the Outlook build's layout (hx.FS_16_113, hx.FS_16_114, hx.FS_16_115 or hx.FS_16_118).
     `extra_events(event)` may return more events, built with the same `event(...)` helper.
     """
 
     def at(cls: int, field: str) -> int:
         return hx.FIELDS[(cls, sizes[cls])][field]
+
+    def a(field: str) -> int:
+        return at(hx.C_ATTACHMENT, field)
 
     acct_fs, folder_fs, body_fs = sizes[hx.C_ACCOUNT], sizes[hx.C_FOLDER], sizes[hx.C_BODY]
     att_ref = "~/Files/S0/3/Attachments/0/agenda[1].pdf"
@@ -250,16 +253,16 @@ def mailbox(profile: Path, *, with_files: bool = True, sizes: dict[int, int] = h
         rcpt(0x6001, 0x5001, 0xCC, "Me", ME),
         rcpt(0x6002, 0x5001, 0xCD, "Ivan Synth", "ivan@example.net"),
         rcpt(0x6003, 0x5001, 0x19D, "Hana Synth", "hana@example.org"),  # reply-to, not a recipient
-        ObjSpec(hx.C_ATTACHMENT, 0x7001, fs=sizes[hx.C_ATTACHMENT], refs={0x1A2: (hx.C_MESSAGE, 0x5001)},
-                strings={0x260: "agenda.pdf", 0x240: "", 0x288: att_ref}, area_one_strings={0x250: "application/pdf"},
-                u64s={0x238: 19}, u32s={0x2B0: 0, 0x270: 2}),
-        ObjSpec(hx.C_ATTACHMENT, 0x7002, fs=sizes[hx.C_ATTACHMENT], refs={0x1A2: (hx.C_MESSAGE, 0x5001)},
-                strings={0x260: "slides.pptx", 0x288: missing_ref},
-                area_one_strings={0x250: "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
-                u64s={0x238: 5000}, u32s={0x2B0: 0, 0x270: 5}),
-        ObjSpec(hx.C_ATTACHMENT, 0x7003, fs=sizes[hx.C_ATTACHMENT], refs={0x1A2: (hx.C_MESSAGE, 0x5001)},
-                strings={0x260: "logo.png", 0x240: "logo@synthetic", 0x288: "~/Files/S0/3/Attachments/0/logo[3].png"},
-                area_one_strings={0x250: "image/png"}, u64s={0x238: 900}, u32s={0x2B0: 2, 0x270: 2}),
+        ObjSpec(hx.C_ATTACHMENT, 0x7001, fs=sizes[hx.C_ATTACHMENT], refs={a("message_ref"): (hx.C_MESSAGE, 0x5001)},
+                strings={a("name"): "agenda.pdf", a("content_id"): "", a("file_ref"): att_ref}, area_one_strings={a("content_type"): "application/pdf"},
+                u64s={a("size"): 19}, u32s={a("inline"): 0, a("download_state"): 2}),
+        ObjSpec(hx.C_ATTACHMENT, 0x7002, fs=sizes[hx.C_ATTACHMENT], refs={a("message_ref"): (hx.C_MESSAGE, 0x5001)},
+                strings={a("name"): "slides.pptx", a("file_ref"): missing_ref},
+                area_one_strings={a("content_type"): "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+                u64s={a("size"): 5000}, u32s={a("inline"): 0, a("download_state"): 5}),
+        ObjSpec(hx.C_ATTACHMENT, 0x7003, fs=sizes[hx.C_ATTACHMENT], refs={a("message_ref"): (hx.C_MESSAGE, 0x5001)},
+                strings={a("name"): "logo.png", a("content_id"): "logo@synthetic", a("file_ref"): "~/Files/S0/3/Attachments/0/logo[3].png"},
+                area_one_strings={a("content_type"): "image/png"}, u64s={a("size"): 900}, u32s={a("inline"): 2, a("download_state"): 2}),
         # m2: my reply in Sent Items; same Message-ID as a legacy message would dedupe.
         msg(0x5002, subject="RE: Workshop agenda", frm=("Me", ME), mid="<hx-2@uni.example.edu>",
             irt="<hx-1@example.org>", sent=datetime(2026, 9, 1, 9, 0, tzinfo=timezone.utc),
