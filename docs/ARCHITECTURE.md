@@ -23,6 +23,7 @@ Package `src/new_outlook_mcp/`:
 | `importers/base.py` | The `Importer` interface (below). |
 | `importers/legacy.py`, `legacy_calendar.py`, `olk15.py` | Legacy Outlook: `Outlook.sqlite` and `.olk15*` files. |
 | `importers/hxformat.py` | HxStore decoder: header, blocks, LZ4, objects, messages, attachments, events, layout guard. |
+| `layoutprobe.py`, `layouts.py` | After an Outlook update changes a record layout: find where each field moved (from the archive and from saved bit fingerprints), check the result, and use it as a layout learned on this Mac. |
 | `importers/hxstore.py` | HxStore importer: live copy with retry, records, `Files/` references, orphan scan hook. |
 | `importers/ics_feed.py`, `feeds.py`, `ics.py` | Published ICS feeds: fetch with ETag, parse, `.ics` drafts. |
 | `orphans.py` | Index files in `Files/` that no record references; match bodies back to messages. |

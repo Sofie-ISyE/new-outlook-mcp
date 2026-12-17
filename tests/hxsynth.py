@@ -207,18 +207,17 @@ def mailbox(profile: Path, *, with_files: bool = True, sizes: dict[int, int] = h
 
     def msg(oid, *, subject, frm, mid, sent, received, folder, irt=None, preview="", has_att=False, stamp=1,
             read=True, importance=1, flag=0, flag_due=None, categories=(), sender=None):
-        o = ObjSpec(hx.C_MESSAGE, oid, owner=MAIL_ACCOUNT, stamp=stamp,
-                    strings={0x598: subject, 0x56C: frm[0], 0x574: frm[1], 0x4CC: mid, 0x4D4: "IPM.Note",
-                             0x518: preview},
-                    u64s={0x2D8: ticks(sent), 0x120: ticks(received)},
-                    refs={0x382: (hx.C_FOLDER, folder)},
-                    bytes_at={0x5E6: 0x40 if has_att else 0,
-                              # 0x80 marks an Inbox message on real stores; it must not be taken for the read bit.
-                              at(hx.C_MESSAGE, "state"): (at(hx.C_MESSAGE, "read_bit") if read else 0)
-                              | (0x80 if folder == INBOX else 0)})
-        if irt:
-            o.strings[0x4BC] = irt
         m = lambda field: at(hx.C_MESSAGE, field)  # noqa: E731
+        o = ObjSpec(hx.C_MESSAGE, oid, owner=MAIL_ACCOUNT, stamp=stamp, fs=sizes[hx.C_MESSAGE],
+                    strings={m("subject"): subject, m("from_name"): frm[0], m("from_addr"): frm[1],
+                             m("message_id"): mid, m("message_class"): "IPM.Note", m("preview"): preview},
+                    u64s={m("sent"): ticks(sent), m("received"): ticks(received)},
+                    refs={m("folder_ref"): (hx.C_FOLDER, folder)},
+                    bytes_at={m("flags"): m("has_attachment_bit") if has_att else 0,
+                              # 0x80 marks an Inbox message on real stores; it must not be taken for the read bit.
+                              m("state"): (m("read_bit") if read else 0) | (0x80 if folder == INBOX else 0)})
+        if irt:
+            o.strings[m("in_reply_to")] = irt
         o.u32s[m("importance")] = importance
         o.bytes_at[m("flag_status")] = flag
         # Unset dates hold DateTime.MaxValue, as on real stores.
@@ -229,7 +228,7 @@ def mailbox(profile: Path, *, with_files: bool = True, sizes: dict[int, int] = h
         if sender:
             o.strings[m("sender_name")], o.strings[m("sender_addr")] = sender
         # 51-byte stable id blob (real ones start 00 09 00 2e)
-        o.blobs[0x58C] = b"\x00\x09\x00\x2e" + oid.to_bytes(8, "little") * 5 + b"\x00\x00\x00"
+        o.blobs[m("key")] = b"\x00\x09\x00\x2e" + oid.to_bytes(8, "little") * 5 + b"\x00\x00\x00"
         return o
 
     def rcpt(oid, owner, kind, name, addr):

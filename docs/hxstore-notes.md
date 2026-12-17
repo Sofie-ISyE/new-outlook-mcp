@@ -232,16 +232,16 @@ The event strings the attendee parser steps over moved too (+0x304 → +0x308 or
 
 ## Outlook 16.118 layout change (2026-12-17)
 
-After the update to 16.118, five classes grew and the importer stopped with `HxStoreLayoutError`: 0x49 account 0x1a12 → 0x1a34, 0x4d folder 0x4d8 → 0x514, 0xc9 message 0x60f → 0x610, 0xca body 0x752 → 0x762, 0x16a attachment 0x31e → 0x326. Events did not change. `new-outlook layout-probe` placed most fields against what the archive imported from 16.115 up to 2026-12-16; the four it left ambiguous were settled by hand on the same copy.
+After the update to 16.118, five classes grew and the importer stopped with `HxStoreLayoutError`: 0x49 account 0x1a12 → 0x1a34, 0x4d folder 0x4d8 → 0x514, 0xc9 message 0x60f → 0x610, 0xca body 0x752 → 0x762, 0x16a attachment 0x31e → 0x326. Events did not change. `new-outlook layout-probe` placed most fields against what the archive imported from 16.115 up to 2026-12-16; the four it left ambiguous were settled by hand on the same copy. Replayed later against the learning sync (`layouts.py`) with the code knowing only 16.115: it learned every offset below on its own, in 13 seconds, and placed the flag status from fingerprints.
 
 | Class | Field | 16.115 | 16.118 | Evidence | Confidence |
 |---|---|---|---|---|---|
 | 0x49 account | primary SMTP address | +0x15d4 | +0x15e8 | Both accounts match the archive. | C |
 | 0x4d folder | name, type | +0x448, +0x490 | +0x484, +0x4cc | +0x484 is the only string descriptor in the fixed region of all 29 named folders; 20 match archived folder names, the rest are folders with no archived mail. Type: 45 of 49. | V |
-| 0xc9 message | all string, date and reference fields | unchanged | unchanged | Key, subject, sender, dates and folder match 923 to 950 of 950. | V |
+| 0xc9 message | all string, date and reference fields before +0x5c7 | unchanged | unchanged | Key, subject, sender, dates and folder match 923 to 950 of 950. | V |
 | 0xc9 message | has-attachment flag | byte +0x5e6, bit 0x40 | byte +0x5e7, bit 0x80 | Set on exactly the 144 of 994 messages that own a non-inline attachment object; clear on the rest. The archive's other 174 "has attachment" rows are inline-only messages the importer marks from their attachment objects. +0x5f3 holds a copy of the same byte. | V |
 | 0xc9 message | read flag | byte +0x5ea, bit 0x02 | byte +0x5eb, bit 0x08 | 950 of 950; next best 907. | V |
-| 0xc9 message | flag status | +0x5cc | +0x5cc (assumed) | No flagged message in the evidence, and the byte is 0 on all 994. The fields around it did not move. | I |
+| 0xc9 message | flag status | +0x5cc | +0x5cd | No flagged message in the evidence, so placed from fingerprints of a 16.115 copy (2026-12-07). One byte was inserted at +0x5c7: from +0x5cc on, the bytes match the old ones one byte up (mean bit-frequency difference 0.002 against 0.1 or more at any other shift). First released as +0x5cc, which was wrong. | C |
 | 0xca body | HTML, full HTML, EFMData link | +0x684, +0x67c, +0x2ba | +0x694, +0x68c, +0x2ba | Full HTML 902 of 902; HTML 861 of 880 (next best 438), the rest are Sent Items copies whose archived body came from elsewhere. | V |
 | 0x16a attachment | name, content type, Content-ID, inline, file reference, download state | +0x260, +0x250, +0x240, +0x2b0, +0x288, +0x270 | +0x8 each | 479 to 609 of each; message reference and size unchanged. | V |
 
